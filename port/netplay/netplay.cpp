@@ -450,6 +450,13 @@ void MatchFrame()
         EndMatch("The match went back to the title");
         return;
     }
+    // The opponent pressed Esc on the results screen (Protocol::leftResultsFrame): its
+    // game went back to character select alone, and Revival's quit may come a moment
+    // later or not at all.
+    if (g_protocol.leftResultsFrame >= 0) {
+        EndMatch(g_protocol.names[g_protocol.remotePlayer] + " left from the results screen");
+        return;
+    }
     std::string idle = OtherSideIdle();
     if (!idle.empty()) {
         EndMatch(idle);

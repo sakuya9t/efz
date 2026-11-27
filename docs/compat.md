@@ -320,6 +320,7 @@ checks the same old version's game without its programs.
 EFZ_DIR=... tools/nettest.py native                 # two native games (CI runs this)
 EFZ_DIR=... tools/nettest.py revival                # against efz.exe 4.02 + EfzRevival 1.02h
 EFZ_DIR=... tools/nettest.py revival --lag 60:20    # the same with lag
+EFZ_DIR=... tools/nettest.py revival --results AGENT.efzagent   # Esc on the results screen
 EFZ_DIR=... tools/nettest.py internet --remote root@HOST --ssh-key KEY   # over the internet
 ```
 
@@ -358,7 +359,13 @@ What was built otherwise than planned above:
   presses don't KO, and the round never times out in a netplay match (one ran 36,500
   frames, nine minutes of game, in one round). So instead: Esc after a while in the first fight (on Revival's end; on the
   host's for `native`), both games back to character select, a second fight, and the
-  test stops in it. The rounds' and the match's end are not reached.
+  test stops in it. The rounds' and the match's end are not reached, except with
+  `--results AGENT`: the native end hosts, played by that agent, and Revival's end
+  presses only the arrows once the fight starts, so the agent wins it (80 s with
+  `round25`) and nobody's press leaves the results screen; there Revival's end taps Esc,
+  which takes its game back to character select alone ([netplay.md](netplay.md),
+  "The protocol"), and the native end must end the match as Revival left the
+  results screen, not as a desync.
 - **Latency** only on the native end's datagrams (`EFZ_NET_LAG`): adding it both ways
   would need `tc netem` and the container's NET_ADMIN.
 - **Compared:** the sync records, both ways (the native game compares Revival's and logs

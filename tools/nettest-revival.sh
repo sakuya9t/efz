@@ -15,6 +15,10 @@
 #             games back at character select, both write the fight's replay), the
 #             second, once it starts, is stopped after half as long
 #   LAG       EFZ_NET_LAG for the native game ("MS[:JITTER]"), or empty
+#   AGENT     instead of the above (--results): the native game hosts, played by this
+#             agent (a file in its save/agents) with no KEYS; Revival presses only the
+#             arrows once the fight starts, so that the agent wins it and nobody's press
+#             leaves the results screen, which Revival leaves with a tap of Esc
 #   EFZ_DIR   the game's data, mounted at its own path
 # It writes driver.log (what happened when), native.out, wine.log and screenshots
 # (hosting.png, fight.png, end.png).
@@ -64,7 +68,7 @@ native=
 start_native() {
     EFZ_NET_LAG=$LAG SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
         /native/efz --data "$EFZ_DIR" --save /run/native/save --log-dir /run/native/logs \
-        "$@" --name Native --frames "$FRAMES" --keys "$KEYS" > /run/native.out 2>&1 &
+        "$@" --name Native --frames "$FRAMES" ${KEYS:+--keys "$KEYS"} > /run/native.out 2>&1 &
     native=$!
 }
 # The menu reads a key, not a line (readMenu): the digit alone; an Enter after it would
@@ -76,7 +80,7 @@ if [ "$HOST" = revival ]; then
     log "Revival hosts on UDP $PORT"
     start_native --join "127.0.0.1:$PORT"
 else
-    start_native --host --port "$PORT"
+    start_native --host --port "$PORT" ${AGENT:+--agent "$AGENT"}
     waitlog 20 "hosting on UDP port" || fail "the native game doesn't host"
     log "the native game hosts on UDP $PORT"
     focus "$console"
@@ -115,13 +119,43 @@ focus "$game"
 keys=(Up Down Left Right x v z)
 stage=0
 start=$SECONDS
+taps=0
 while kill -0 "$native" 2>/dev/null; do
-    k=${keys[$((RANDOM % ${#keys[@]}))]}
-    xdotool keydown "$k"; sleep "0.0$((RANDOM % 9 + 1))"; xdotool keyup "$k"
-    sleep "0.0$((RANDOM % 9 + 1))"
+    if [ "$stage" -ne 11 ]; then
+        k=${keys[$((RANDOM % ${#keys[@]}))]}
+        xdotool keydown "$k"; sleep "0.0$((RANDOM % 9 + 1))"; xdotool keyup "$k"
+        sleep "0.0$((RANDOM % 9 + 1))"
+    else
+        sleep 0.05
+    fi
     fights=$(nativelog | grep -c "fight at frame")
     case $stage in
-    0) if [ "$fights" -ge 1 ]; then stage=1; t=$SECONDS; log "fight 1 starts"; fi ;;
+    0) if [ "$fights" -ge 1 ]; then
+           t=$SECONDS; log "fight 1 starts"
+           stage=1
+           if [ -n "${AGENT:-}" ]; then stage=10; keys=(Up Down Left Right); fi
+       fi ;;
+    # AGENT: the arrows only in the fight (10), nothing on the
+    # results screen (11), and Esc tapped there, short enough that Revival's character
+    # select doesn't see it too and quit; again after a while if the game missed it.
+    10) if nativelog | grep -q "scene 5 after"; then
+            stage=11; t=$SECONDS; log "the results screen"
+        elif [ $((SECONDS - t)) -ge 300 ]; then
+            log "the fight went on five minutes: stopping the native game"
+            kill -TERM "$native"
+            break
+        fi ;;
+    11) if [ $((SECONDS - t)) -ge $((1 + taps * 3)) ] && [ "$taps" -lt 4 ]; then
+            [ "$taps" -eq 0 ] && shot /run/results.png
+            focus "$game"
+            xdotool keydown Escape; sleep 0.03; xdotool keyup Escape
+            taps=$((taps + 1))
+            log "Esc tapped on Revival's results screen ($taps)"
+        elif [ $((SECONDS - t)) -ge 30 ]; then
+            log "the native game didn't end the match: stopping it"
+            kill -TERM "$native"
+            break
+        fi ;;
     1) if [ $((SECONDS - t)) -ge "$FIGHT" ]; then
            shot /run/fight.png
            focus "$game"

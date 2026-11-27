@@ -104,6 +104,15 @@ bool SyncBlock::Same(const SyncBlock& o) const
            p2x == o.p2x && p2y == o.p2y;
 }
 
+bool LeftResultsScreen(const SyncBlock& here, const SyncBlock& there)
+{
+    if (here.state != 5 || there.state != 1)
+        return false;
+    SyncBlock moved = there;
+    moved.state = here.state;
+    return here.Same(moved);
+}
+
 std::string SyncBlock::ToString() const
 {
     char text[320];
@@ -205,6 +214,7 @@ bool Protocol::Start(const Settings& settings, std::string* error)
     ping = PingStats();
     sessionPing = PingStats();
     desyncFrame = -1;
+    leftResultsFrame = -1;
     checkedFrame = -1;
     pongs_ = 0;
     chosen_ = false;
@@ -317,13 +327,18 @@ void Protocol::End(const std::string& why)
         return;
     message = why;
     LogInfo("net", "the session ends: %s", why.c_str());
-    if (phase == kPlaying)
+    if (phase == kPlaying) {
+        std::string verdict = "all the same";
+        if (desyncFrame >= 0)
+            verdict = "different from frame " + std::to_string(desyncFrame);
+        else if (leftResultsFrame >= 0)
+            verdict = "all the same up to frame " + std::to_string(leftResultsFrame - 1) +
+                      ", the last before the other side left the results screen";
         LogInfo("net", "sync records: %d made here (%d frames without), %d from %s, compared to "
                 "frame %d, %s",
                 (int)localSyncs_.size() - localHoles_, localHoles_, (int)remoteSyncs_.size(),
-                target_.ToString().c_str(), checkedFrame,
-                desyncFrame < 0 ? "all the same"
-                                : ("different from frame " + std::to_string(desyncFrame)).c_str());
+                target_.ToString().c_str(), checkedFrame, verdict.c_str());
+    }
     FlushDelayed(true);
     SwitchTo(kEnded);
 }
@@ -764,6 +779,8 @@ bool Protocol::CheckSync(int frame)
 {
     if ((int)localSyncs_.size() <= frame || (int)remoteSyncs_.size() <= frame)
         return false;
+    if (leftResultsFrame >= 0)
+        return true; // the two games on different screens: nothing to compare
     const SyncBlock& a = localSyncs_[frame];
     const SyncBlock& b = remoteSyncs_[frame];
     checkedFrame = frame;
@@ -772,6 +789,13 @@ bool Protocol::CheckSync(int frame)
     bool same = a.Same(b);
     if (same && frame > 0 && frame % 1024 == 0)
         LogInfo("net", "frames 0-%d: both sides' sync records agree", frame);
+    if (!same && desyncFrame < 0 && LeftResultsScreen(a, b)) {
+        leftResultsFrame = frame;
+        LogInfo("net", "frame %d: %s's game is back at character select, this one still on the "
+                "results screen: Esc there, which the results screen reads from the keyboard, "
+                "not from the inputs both sides play", frame, names[remotePlayer].c_str());
+        return true;
+    }
     if (!same) {
         if (desyncFrame < 0) {
             desyncFrame = frame;

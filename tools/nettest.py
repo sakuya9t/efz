@@ -21,6 +21,14 @@ machine's loopback, each checked from both ends.
         --lag MS[:JITTER]               EFZ_NET_LAG for the native game's datagrams
         --fight S                       seconds of the first fight, which Esc on
                                         Revival's end ends (default 20)
+        --results AGENT                 instead, the results screen: the native game
+                                        hosts, played by this .efzagent, which must win
+                                        the fight against Revival's random arrows; then
+                                        Revival taps Esc on the results screen, which
+                                        takes it back to character select alone (efz.exe
+                                        reads that Esc from the keyboard), and the
+                                        native game must end the match as Revival left
+                                        it, not as a desync
         --native PATH                   the build (default build/native/efz)
         --revival DIR                   Revival's files (default $REVIVAL_DIR, else
                                         ~/.local/share/efz-decomp/revival/1.02h); they
@@ -553,6 +561,8 @@ def revival_ini(src, out, port):
 
 def revival_match(args, efz, exe, work, host, lag, seed, revival):
     name = f'revival-{host}-hosts' + (f'-lag{lag.replace(":", "+")}' if lag else '')
+    if args.results:
+        name = 'revival-results' + (f'-lag{lag.replace(":", "+")}' if lag else '')
     folder = os.path.join(work, name)
     shutil.rmtree(folder, ignore_errors=True)
     game = os.path.join(folder, 'game')
@@ -579,6 +589,10 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
     key_ini(efz, os.path.join(folder, 'native', 'save', 'key.ini'))
     native_ini(os.path.join(folder, 'native', 'save'))
     custom_palettes(os.path.join(folder, 'native', 'save'))
+    if args.results:
+        os.makedirs(os.path.join(folder, 'native', 'save', 'agents'))
+        shutil.copyfile(args.results, os.path.join(folder, 'native', 'save', 'agents',
+                                                   os.path.basename(args.results)))
     wine = os.path.join(work, 'wine')
     os.makedirs(wine, exist_ok=True)
     rng = random.Random(seed)
@@ -587,6 +601,8 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
            'WINEDLLOVERRIDES': 'ddraw=n,b', 'EFZ_DIR': efz, 'HOST': host, 'PORT': str(port),
            'SEED': str(seed % 32768), 'KEYS': key_script(rng, frames), 'FRAMES': str(frames),
            'FIGHT': str(args.fight), 'LAG': lag or ''}
+    if args.results:
+        env.update(KEYS='', AGENT=os.path.basename(args.results))
     container = f'efz-nettest-{os.getpid()}-{host}'
     cmd = ['docker', 'run', '--rm', '--init', '--name', container, '--network', 'none',
            '--ipc', 'host',
@@ -609,6 +625,8 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
     driver = read(os.path.join(folder, 'driver.log'))
     ours = End('native', native_log(os.path.join(folder, 'native', 'logs')),
                os.path.join(folder, 'native', 'save'))
+    if args.results:
+        return revival_results(args, folder, game, problems, driver, ours, name, seed)
     ours.check(problems, revival=True)
     if 'Esc on Revival' not in driver:
         problems.append('the first fight never ended (no Esc sent)')
@@ -654,6 +672,74 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
                                 cut=i == len(theirs) - 1)
             if same:
                 lines.append(f"fight {i + 1}'s replays: {same}")
+    return report(name, problems, lines, folder, args.keep)
+
+
+def revival_results(args, folder, game, problems, driver, ours, name, seed):
+    """--results: Revival's Esc on the results screen. Its game goes back to character
+    select alone (CScene5::HandleKeys reads Esc from the keyboard), and the native game
+    must say so and end the match, with no desync: its sync records the same up to the
+    frame before. Revival's own comparison may differ from that frame on, until the
+    match ends (its character select against the results screen; it says "Desync
+    detected", which is its own). The fight's replays must be the same."""
+    log = ours.log
+    if ours.side is None:
+        problems.append('native: the match never started')
+    if 'the results screen' not in driver:
+        problems.append("the fight never ended (the agent didn't win it in five minutes?)")
+    elif 'Esc tapped' not in driver:
+        problems.append('no Esc sent on the results screen')
+    m = re.search(r"net: frame (\d+): .*'s game is back at character select, this one still on "
+                  r"the results screen", log)
+    left = int(m.group(1)) if m else None
+    if left is None:
+        problems.append("native: never saw Revival's game leave the results screen")
+    ended = re.search(r'the session ends: (.*)', log)
+    if not ended or ended.group(1) != 'Revival left from the results screen':
+        problems.append(f'native: the session ended as "{ended.group(1) if ended else "?"}", '
+                        f'not "Revival left from the results screen"')
+    if ours.desync:
+        problems.append(f'native: desync at frame {ours.desync.group(1)}')
+    if left is not None and ours.sync != (f'all the same up to frame {left - 1}, the last '
+                                          f'before the other side left the results screen'):
+        problems.append(f'native: sync records {ours.sync}')
+    if ours.sync is not None and ours.compared + 1 < COMPARED * (ours.made + ours.holes):
+        problems.append(f'native: sync records compared to frame {ours.compared} only, of '
+                        f'{ours.made + ours.holes}')
+    scene5 = re.search(r'net: frame (\d+): scene 5 after', log)
+    if left is not None and scene5 and not int(scene5.group(1)) < left:
+        problems.append(f'native: Revival left the results screen at frame {left}, before it '
+                        f'began ({scene5.group(1)})')
+    net = read(os.path.join(game, 'logNet.txt'))
+    checked = [int(n) for n in re.findall(r'Checked (\d+)', net)]
+    errors = [int(n) for n in re.findall(r'ERROR:\s*Loc Frame (\d+)', net)]
+    if not checked:
+        problems.append("Revival's logNet.txt checked no frames")
+    if errors and left is not None and min(errors) < left:
+        problems.append(f"Revival's logNet.txt: records different at frame {min(errors)}, "
+                        f"before its game left the results screen ({left})")
+    theirs = sorted(os.path.join(game, 'replay', 'netplay', f)
+                    for f in os.listdir(os.path.join(game, 'replay', 'netplay')))
+    lines = [f'native hosts with {os.path.basename(args.results)}, lag {args.lag or "none"}, '
+             f'seed {seed}', ours.summary(),
+             f'Revival: P{3 - ours.side if ours.side else "?"}, checked {len(checked)} times, '
+             f'frames up to {max(checked) if checked else "-"}; '
+             + (f'records different from frame {min(errors)} ({len(errors)} frames), its '
+                f'character select against the results screen' if errors else 'no errors')
+             + f'; {len(theirs)} replay(s)']
+    taps = re.findall(r"Esc tapped on Revival's results screen \((\d+)\)", driver)
+    if left is not None:
+        lines.append(f'Revival left the results screen at frame {left} '
+                     f'({scene5.group(1) if scene5 else "?"} its first), Esc tapped '
+                     f'{taps[-1] if taps else 0} time(s); the native game: '
+                     f'"{ended.group(1) if ended else "?"}"')
+    if not theirs or not ours.replays:
+        problems.append(f"the fight's replay: Revival saved {len(theirs)}, the native game "
+                        f"{len(ours.replays)}")
+    for i, (a, b) in enumerate(zip(theirs, ours.replays)):
+        same = same_replays(a, b, problems, f"fight {i + 1}'s replay")
+        if same:
+            lines.append(f"fight {i + 1}'s replays: {same}")
     return report(name, problems, lines, folder, args.keep)
 
 
@@ -859,6 +945,7 @@ def main():
         elif name == 'revival':
             p.add_argument('--host', choices=('revival', 'native'))
             p.add_argument('--fight', type=int, default=20)
+            p.add_argument('--results', metavar='AGENT')
             p.add_argument('--revival', default=os.environ.get('REVIVAL_DIR') or os.path.expanduser(
                 '~/.local/share/efz-decomp/revival/1.02h'))
     args = ap.parse_args()
@@ -896,6 +983,12 @@ def main():
                             os.path.join(REPO, 'toolchain', 'revival-test.Dockerfile'),
                             os.path.join(REPO, 'toolchain')], check=True)
         hosts = [args.host] if args.host else ['revival', 'native']
+        if args.results:
+            if not os.path.isfile(args.results):
+                sys.exit(f'tools/nettest.py: --results: no {args.results}')
+            if args.host == 'revival':
+                sys.exit('tools/nettest.py: --results: the native game hosts')
+            hosts = ['native']
         for i, host in enumerate(hosts):
             results.append(revival_match(args, efz, exe, work, host, args.lag, seed + i,
                                          os.path.abspath(args.revival)))

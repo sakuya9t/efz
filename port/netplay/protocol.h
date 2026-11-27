@@ -68,6 +68,15 @@ struct SyncBlock {
 };
 static_assert(sizeof(SyncBlock) == 0x40, "Revival's SyncBlock is 0x40 bytes");
 
+// Whether the other side's record of a frame differs from this side's only in that its
+// game is back at character select (scene 1) and this one still on the results screen
+// (scene 5): Esc there, not a desync. efz.exe's results screen (CScene5::HandleKeys)
+// reads Esc from the keyboard, not from the inputs both sides play, and goes back to
+// character select on that computer alone; EfzRevival 1.02h then quits from character
+// select (OnlineSession::readInput) when it sees Esc there, often a moment later. This
+// game ends the match on Esc before the results screen reads it (netplay.cpp).
+bool LeftResultsScreen(const SyncBlock& here, const SyncBlock& there);
+
 // A player's palette as MessagePalette carries it (SharedData.h's ColorPalette): which
 // palette (bits 0-7 its number, 16-19 1 for a custom one, 24-31 the character), then its
 // 40 colours (PALETTEENTRY's red, green, blue, flags).
@@ -158,6 +167,10 @@ public:
     void AddLocalSync(const SyncBlock& block);
     // The first frame on which the two sides' records differed, or -1.
     int desyncFrame = -1;
+    // The frame from which the opponent's game was back at character select and this one
+    // still on the results screen (LeftResultsScreen), or -1. The two games can't go on
+    // together after it: netplay.cpp ends the match, and no record is compared after it.
+    int leftResultsFrame = -1;
     int checkedFrame = -1; // syncFrame: the last frame compared
 
     const net::Endpoint& Opponent() const { return target_; }

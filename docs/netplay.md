@@ -186,6 +186,20 @@ sent (`Protocol::AddSync`), so its comparison, and the desync warning, go on pas
 Esc; a Revival on the other side still stops at the first hole it meets, as it would at
 a frame never sent.
 
+Another, which ends the match: Esc on the results screen after a fight, on Revival's
+end. `efz.exe`'s results screen (`CScene5::HandleKeys`) reads Esc from the keyboard, not
+from the inputs both sides play, so that game goes back to character select alone; then
+Revival quits from character select if it sees Esc there (`OnlineSession::readInput`),
+at once for a held Esc, for a tap only when it is pressed again. Until then its records
+differ from this game's in the scene alone (character select against the results
+screen) and the two can't play on. This game takes that difference for what it is
+(`LeftResultsScreen`, protocol.cpp): no desync, but "frame N: X's game is back at
+character select, this one still on the results screen", and it ends the match, "X
+left from the results screen", the records "all the same up to frame N - 1". Revival's
+own comparison, until our quit reaches it, logs those frames as an `ERROR:` and says
+"Desync detected"; that is its own. This game ends a match on Esc before its own results
+screen reads it, so it never does this to the other side.
+
 ### The session
 
 `Session` is `OnlineSession` ([revival.md](revival.md), "Rollback"), line for line where
@@ -278,7 +292,11 @@ match's replay stands in for them.
   connects from NET PLAY's screen and never confirms the delay 8 s after it connected;
   both ends must say so. CI runs it, on the compatibility pack.
 - `tools/nettest.py revival`: the same against `efz.exe` 4.02 with EfzRevival 1.02h
-  under wine (below).
+  under wine (below). With `--results AGENT` instead the results screen: the native game
+  hosts, played by an agent that wins a fight against Revival's random arrows, and
+  Revival taps Esc on the results screen; the native game must end the match as Revival
+  left it, with no desync, and the fight's replays be the same. Not in CI (Revival's
+  files, an agent file).
 - `tools/nettest.py internet --remote USER@HOST`: over the internet with another machine
   reached by ssh (a server with a public address): it hosts and this one joins; this one
   hosts behind its router, nothing forwarded, and the other joins through the
