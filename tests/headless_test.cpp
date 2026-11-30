@@ -748,7 +748,9 @@ void TestFormat()
     x.modules = "policy:1,routes:1,chooser:1,oki:1";
     CHECK(refused(x, "oki:1"));
     x.modules = "policy:1,routes:2,chooser:1";
-    CHECK(refused(x, "routes:2"));
+    CHECK(refused(x, "route contexts"));
+    x.modules = "policy:1,routes:3,chooser:1";
+    CHECK(refused(x, "routes:3"));
     x.modules = "none";
     CHECK(refused(x, "modules"));
     x.modules = "policy:1,chooser:1"; // its routes not listed

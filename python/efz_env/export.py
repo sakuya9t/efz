@@ -79,7 +79,8 @@ MODULES = {'policy': 1, 'routes': 1, 'chooser': 1, 'okiplan': 1, 'pressplan': 1,
 # without is one every game that plays the first version still loads): the keys that
 # make it so, version by version. okiplan:2: the riser's guard by sight, the bait's worth;
 # okiplan:3: a cornered riser's jump out; pressplan:2: the guard by sight.
-LATER = {'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',))),
+LATER = {'routes': ((2, ('route_context_keep',)),),
+         'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',))),
          'pressplan': ((2, ('press_sight',)),)}
 
 
@@ -705,7 +706,7 @@ def _carried(path, keep):
     fmt, keys, tensors = read_agent(path)
     has = _modules(keys, fmt)
     modules, out_keys, out_tensors = [], {}, []
-    prefixes = {'routes': ('routes', 'route_', 'source.library', 'source.marks'),
+    prefixes = {'routes': ('routes', 'route_', 'source.library', 'source.marks', 'source.route_records'),
                 'chooser': ('chooser_', 'source.chooser'),
                 'okiplan': ('oki_', 'source.okizeme'),
                 'pressplan': ('press_', 'source.pressure'),

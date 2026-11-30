@@ -636,6 +636,65 @@ class PlansAsRedteam(unittest.TestCase):
             native.close()
         env.close()
 
+    def test_context_routes_keep_a_legacy_option_and_retrieve_the_closest(self):
+        from pathlib import Path
+        from efz_env import EfzVecEnv
+        from efz_env.export import _tensor, read_agent
+        env = EfzVecEnv(DATA, 1, num_threads=1, frame_skip=1, skip_noninteractive=False,
+                        autoreset='disabled', max_frames=0)
+        self.addCleanup(env.close)
+        env.set_matches(chars=('ayu', 'mai'), stage=0, cpu=(False, False))
+        hit = self.hits(env)[0]
+        env.load_state(0, hit['state'])
+        args = (env, 0, 0, hit['starter'], [0] * self.DELAY, hit['hist'], hit['prev'])
+        with tempfile.TemporaryDirectory() as folder:
+            model, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY)
+            path = Path(folder) / 'routes.efzagent'
+            lib = random_routes(np.random.default_rng(42), [hit['starter']], per=6,
+                                delay=self.DELAY, victims=('mai', 'mai'))
+            export_agent(model, path, check=False, library=lib, replan=True, per_start=2)
+            base = NativeAgent(path)
+            old = base.plan(*args)
+            base.close()
+            self.assertEqual(len(old['tried']), 3)
+            _, _, tensors = read_agent(path)
+            ids = tensors['routes.pool.route']
+            row = next(i for i, k in enumerate(ids) if lib[k]['starter'] == hit['starter']
+                       and (k, 0) not in old['tried'])
+            features = [4, 14, 46, 16, 48, 45, 10, 11, 9, 31, 18, 50, 19, 23]
+            context = np.full((len(ids), len(features) + 1), 1000., np.float32)
+            context[:, -1] = 0
+            context[row, :-1] = old['expected'][features]
+            rewrite(path, keys={'modules': 'policy:1,routes:2', 'route_context_keep': '1',
+                                'source.route_records': 'matches.csv sha256:example'})
+            with self.assertRaisesRegex(RuntimeError, 'route contexts'):
+                NativeAgent(path)
+            data = path.read_bytes()
+            offset = 16 + struct.unpack_from('<I', data, 12)[0]
+            count, = struct.unpack_from('<I', data, offset)
+
+            def write_context(rows):
+                path.write_bytes(data[:offset] + struct.pack('<I', count + 1) + data[offset+4:] +
+                                 _tensor('routes.pool.context', rows))
+
+            write_context(context[:-1])
+            with self.assertRaisesRegex(RuntimeError, 'invalid recorded route contexts'):
+                NativeAgent(path)
+            write_context(context)
+            carried = Path(folder) / 'carried.efzagent'
+            export_agent(model, carried, check=False, parts_from=path)
+            for candidate in (path, carried):
+                agent = NativeAgent(candidate)
+                self.assertEqual(agent.modules, 'policy:1,routes:2')
+                self.assertEqual(read_header(candidate)[1]['source.route_records'],
+                                 'matches.csv sha256:example')
+                self.assertEqual(agent.plan(*args)['tried'],
+                                 [old['tried'][0], (ids[row], 0), ('own', 0)])
+                agent.close()
+            rewrite(path, keys={'modules': 'policy:1,routes:1'})
+            with self.assertRaisesRegex(RuntimeError, 'route contexts'):
+                NativeAgent(path)
+
     def test_a_route_from_the_step_after_the_hit(self):
         """route_confirm: a file's routes begin that many steps after its hit instead of
         its delay (an opponent's setting: export_agent's confirm). Played from a hit, the

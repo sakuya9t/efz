@@ -120,6 +120,11 @@ struct Routes {
     std::vector<Route> list;               // as the library had them (by damage)
     std::map<int, std::vector<int>> byStarter; // indices into list
     std::vector<Entry> pool;
+    // routes:2 stores the recorded situation when the continuation starts, one row
+    // per pool entry. contextKeep slots retain the original damage/victim ordering.
+    static constexpr int kContextWidth = 15;
+    std::vector<float> context;
+    int contextKeep = 0;
     std::map<int, std::vector<int>> poolByStarter; // indices into pool, in order
     std::vector<uint8_t> actions;
     int perStart = 12;     // routes tried at a hit

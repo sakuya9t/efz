@@ -72,6 +72,7 @@ version, which its header lists (`modules=policy:1,routes:1,chooser:1`):
 |---|---|
 | `policy:1` | The actor of the model's policy (`efz_env.policy.EfzPolicy`'s features, embeddings and layers, or SB3's MlpPolicy), the 45 control bytes of its actions, the settings above |
 | `routes:1` | The library's routes (each combo's inputs as actions, the move it starts from and the character it was landed on: no player names), how the planner takes them, and with replanning its pool: each route from its start and from each of its join points, in the planner's order |
+| `routes:2` | Adds one recorded contact position per route-pool entry. After replaying its blind inputs on a copy, the planner reserves `route_context_keep` entries in the previous order and fills the other slots with continuations recorded in similar positions. It still simulates at most `route_per_start` library entries. Retraining a model with `export_agent(..., parts_from=original)` preserves the recorded positions. |
 | `chooser:1` | The chooser's network (a copy of the agent's features and its head) |
 
 A game refuses a file with a module, or a version of one, that it doesn't play, and says
