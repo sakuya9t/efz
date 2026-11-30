@@ -44,6 +44,14 @@ jump account (each was measured and left out; see "The agent").
 
 Round 28 is a playable candidate for a human test against Sayuri. It learns when to jump back from a close walk-in using the same 11-frame observation delay. Round 25 is the public reference. [Round 28 results and test instructions](round28.md)
 
+Round 29p is experimental. It gained wins against Mishio and Nagamori and lost wins on the transfer panel. Round 25 remains the public reference. [Round 29 checkpoint](round29.md)
+
+Round 30s also remains experimental. Its development gain shrank to two wins across 240 held-out transfer matches. Its net HP improved on three of ten characters. [Round 30 results](round30.md)
+
+Round 31 learned successful ground-attack choices from 432 community replay records. Its rate-compliant build tied round 25 at 29/36 against four characters excluded from that training and lost 360 net HP per match there. Neither round 31 model passed the screen. [Round 31 results](round31.md)
+
+**Round 32 is ready for staging.** Its recovery and contextual combo routes won 60/72 against frequent challengers and 339/360 against ordinary opponents, up from 48/72 and 314/360. On a separate nine-character roster it won 208/216 against 200/216. All three paired net-HP intervals were positive. Round 25 remains the historical human reference. [Round 32 results](round32.md)
+
 ### Where it stands
 
 Opponents see 11 frames late as it does; 64 matches an opponent; ± is one standard error.
@@ -104,16 +112,13 @@ it won between none and half ("Play-tests"). What the records and the drills agr
   Sayuri twice), the largest difference between the two. An opponent that anti-airs
   with a record of what worked took six matches in ten from `round22d` and takes under
   half from `round25`, whose jumps there still lose HP on net: the anti-airs take
-  1,700 HP a minute more from its jumps and it jumps as before (see "Paused").
+  1,700 HP a minute more from its jumps and it jumps as before. [Earlier league runs](#earlier-league-runs)
 - **Its okizeme is worth nothing against the tester** (+65 ±220 HP a minute: 640 gained,
   570 lost), as with the files before it.
 
-### Paused
+### Earlier league runs
 
-Nothing is training. `round25` is being played in the community and the games are being
-collected; they decide the next direction. Four arms since round 25 changed the opponents
-or a reward within the same league and none beat it: more of the same is not expected to
-pay ("Next").
+Round 25 is the community reference. Four league arms in rounds 26 and 27 changed the opponents or a reward within the same league. None displaced round 25. Later experiments use the collected games to identify specific situations to train and include a separate transfer panel in their evaluation.
 
 A subsequent replay experiment compared round 25 with an older policy, short ground
 entries, and human input sequences at the same pre-contact positions. On the three
@@ -466,6 +471,7 @@ The tester's games, read from the game's records.
 | `round22b` (no planners) | 6 of 14 | its okizeme gone: a 2A at seven knockdowns in ten |
 | `round22c` (rising hold, pressure hold) | 1 of 5 | the rising hold works; the pressure hold is thrown |
 | `round25` (trained against defenders that stay) | 7 of 12 | ahead under the tester's pressure for the first time (+524 ±390 HP a minute); HP lost 6,270 a minute for 7,300-9,000; the five losses (Mishio twice, Kano, Sayuri twice) are the games its jumps lose in; Sayuri puts it in a thrown pose 21 times across two games, including six normal ground throws, two air throws, six parry counters, four running grabs and three entries during two supers. [Replay checks and defense trials](sayuri-throws.md) |
+| `round28` (Sayuri walk-in response) | 7 of 16 | 18 of 42 rounds across six non-Sayuri matchups. Nagamori and Mishio repeatedly caught Ayu's jumping B. Across 217 starts against those two, substituting eight frames of back gained only 6 HP per opportunity. [November 28 human session](round28.md#november-28-human-session) |
 
 ## What was learned
 
@@ -539,6 +545,8 @@ the delay played matters. Meeting an exploiter in training is worth about a poin
 the modules already cover, training the bare policy does not add.
 
 ## Next
+
+**Stage round 32 for fresh human matches.** The clearest reproducible gain is converting a hit into damage. The tester and community branches starting outside combos show little change. Use new human records to measure whether the higher conversion changes live wins and where Ayu still struggles to open a guard. [Round 32 results and staging files](round32.md)
 
 1. The community's games with `round25`: the records of many players, read as the
    tester's were (where the HP goes by situation, under whose pressure, with objects out,

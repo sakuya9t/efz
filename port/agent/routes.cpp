@@ -25,6 +25,26 @@ const int kOppAction = 50;       // the view's opp_action
 // recoveries forward and back).
 bool Lying(int action) { return action >= 0x60 && action <= 0x63; }
 bool Recovering(int action) { return action == 0x9d || action == 0x9e; }
+
+// Recorded features use the view at the end of the blind input prefix, as does the
+// planner's copy. Match contact geometry, resources and animation, favoring a
+// damaging continuation among comparably close examples.
+float ContextDistance(const float* row, const float* v)
+{
+    const int cols[] = {4, 14, 46, 16, 48, 45, 10, 11, 9, 31, 18, 50, 19, 23};
+    const float scale[] = {12, 3, 4, 1.4f, 1.8f, 3, 1, 1.2f, 1, 1, 1, 0.7f, 0.10f, 0.04f};
+    float distance = -0.00016f * std::min(6500.f, row[14]);
+    for (int i = 0; i < 14; ++i) {
+        float x = v[cols[i]], y = row[i];
+        if (i == 0 || i == 5) {
+            x = fabsf(x);
+            y = fabsf(y);
+        }
+        float diff = (i == 10 || i == 11) ? (x != y) : fabsf(x - y);
+        distance += std::min(3.f, scale[i] * diff);
+    }
+    return distance;
+}
 const int kOppCharacter = 66;   // opp_character
 const int kInputFeatures = 6;
 const int kShortest = 240;      // its own play's combo is played this long at least
@@ -165,9 +185,27 @@ bool Planner::Prelude()
                 return routes.list[routes.pool[e].route].opponent == victim;
             });
         }
-        for (int e : order) {
-            if (size(e) > offset && (int)pool.size() < routes.perStart)
-                pool.push_back(e);
+        order.erase(std::remove_if(order.begin(), order.end(),
+                                   [&](int e) { return size(e) <= offset; }), order.end());
+        const int count = std::min(routes.perStart, (int)order.size());
+        if (!routes.context.empty() && count < (int)order.size()) {
+            int keep = std::min(count, routes.contextKeep);
+            pool.assign(order.begin(), order.begin() + keep);
+            std::vector<std::pair<float, int>> rank;
+            rank.reserve(order.size() - keep);
+            for (int i = keep; i < (int)order.size(); ++i) {
+                const int e = order[i];
+                const float* row = routes.context.data() + (size_t)e * Routes::kContextWidth;
+                float dist = ContextDistance(row, expected);
+                if (routes.list[routes.pool[e].route].opponent != (int)expected[kOppCharacter])
+                    dist += 0.65f;
+                rank.emplace_back(dist, e);
+            }
+            std::partial_sort(rank.begin(), rank.begin() + count - keep, rank.end());
+            for (int i = 0; i < count - keep; ++i)
+                pool.push_back(rank[i].second);
+        } else {
+            pool.assign(order.begin(), order.begin() + count);
         }
     }
     int longest = 0;

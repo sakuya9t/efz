@@ -29,7 +29,7 @@ const int kOppCharacter = 66; // opp_character
 const struct {
     const char* name;
     int version;
-} kModules[] = {{"policy", 1}, {"routes", 1}, {"chooser", 1}, {"okiplan", 3},
+} kModules[] = {{"policy", 1}, {"routes", 2}, {"chooser", 1}, {"okiplan", 3},
                {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}};
 
 int Hits(const float* view)
@@ -127,9 +127,9 @@ std::string Playable()
     return s;
 }
 
-// A module list ("policy:1,routes:1"): its names, and the first module this game doesn't
+// A module list ("policy:1,routes:1"): its supported versions, and the first module this game doesn't
 // play, or not in that version ("" if it plays them all).
-std::string Unplayable(const std::string& list, std::vector<std::string>* names)
+std::string Unplayable(const std::string& list, std::map<std::string, int>* versions)
 {
     for (size_t at = 0; at < list.size();) {
         size_t end = list.find(',', at);
@@ -142,7 +142,7 @@ std::string Unplayable(const std::string& list, std::vector<std::string>* names)
         size_t colon = item.find(':');
         std::string name = item.substr(0, colon);
         int version = colon == std::string::npos ? 1 : atoi(item.c_str() + colon + 1);
-        names->push_back(name);
+        (*versions)[name] = version;
         bool known = false;
         for (const auto& m : kModules)
             known = known || (name == m.name && version >= 1 && version <= m.version);
@@ -150,11 +150,6 @@ std::string Unplayable(const std::string& list, std::vector<std::string>* names)
             return item;
     }
     return "";
-}
-
-bool Has(const std::vector<std::string>& names, const char* name)
-{
-    return std::find(names.begin(), names.end(), name) != names.end();
 }
 
 // A network of the file (policy.h's Net): its features (keys prefix + "features",
@@ -414,15 +409,15 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
     } else {
         modules = routeCount > 0 ? "policy:1,routes:1" : "policy:1";
     }
-    std::vector<std::string> names;
-    std::string unplayable = Unplayable(modules, &names);
+    std::map<std::string, int> versions;
+    std::string unplayable = Unplayable(modules, &versions);
     if (!unplayable.empty()) {
         *error = "the agent has the module " + unplayable + ", which this game doesn't play (it "
                  "plays " + Playable() + "): a newer game does";
         return false;
     }
-    bool hasRoutes = Has(names, "routes"), hasChooser = Has(names, "chooser");
-    if (!Has(names, "policy") || hasRoutes != (routeCount > 0) || (hasChooser && !hasRoutes)) {
+    bool hasRoutes = versions.count("routes"), hasChooser = versions.count("chooser");
+    if (!versions.count("policy") || hasRoutes != (routeCount > 0) || (hasChooser && !hasRoutes)) {
         *error = "the agent file's parts don't fit its modules (" + modules + ")";
         return false;
     }
@@ -539,6 +534,23 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
             }
         }
         routes.perStart = std::max(1, ToInt(keys, "route_per_start", 12));
+        if ((versions.at("routes") == 2) != (keys.count("route_context_keep") > 0) ||
+            (versions.at("routes") == 2) != (tensors.count("routes.pool.context") > 0)) {
+            *error = "route contexts differ from the declared routes module";
+            return false;
+        }
+        if (versions.at("routes") == 2) {
+            Tensor context;
+            routes.contextKeep = ToInt(keys, "route_context_keep", -1);
+            if (poolCount <= 0 || !take("routes.pool.context", 0, 2, &context) ||
+                context.dims[0] != routes.pool.size() || context.dims[1] != Routes::kContextWidth ||
+                routes.contextKeep < 0 || routes.contextKeep >= routes.perStart ||
+                !std::all_of(context.f.begin(), context.f.end(), [](float x) { return std::isfinite(x); })) {
+                *error = "invalid recorded route contexts";
+                return false;
+            }
+            routes.context = std::move(context.f);
+        }
         routes.limit = std::max(1, ToInt(keys, "route_limit", 900));
         routes.byVictim = ToInt(keys, "route_by_victim", 0) != 0;
         routes.replan = ToInt(keys, "route_replan", 0) != 0;
@@ -574,7 +586,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // okiplan:1 (mix.h)
     mix = Mix();
-    if (Has(names, "okiplan")) {
+    if (versions.count("okiplan")) {
         if (frameSkip != 1 || delay <= 0 || history <= 0) {
             *error = "the agent's planned okizeme needs it to decide every frame, with a delay "
                      "and its input history";
@@ -668,7 +680,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // pressplan:1 (mix.h's Press)
     press = Press();
-    if (Has(names, "pressplan")) {
+    if (versions.count("pressplan")) {
         if (frameSkip != 1 || delay <= 0 || history <= 0) {
             *error = "the agent's planned pressure needs it to decide every frame, with a delay "
                      "and its input history";
@@ -758,7 +770,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // airthrow:1 (mix.h's Catch)
     air = Catch();
-    if (Has(names, "airthrow")) {
+    if (versions.count("airthrow")) {
         if (frameSkip != 1 || delay <= 0 || history <= 0) {
             *error = "the agent's air throw of a recovery needs it to decide every frame, with "
                      "a delay and its input history";
@@ -770,7 +782,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // rise:1 (Rise)
     rise = Rise();
-    if (Has(names, "rise")) {
+    if (versions.count("rise")) {
         if (frameSkip != 1 || delay <= 0) {
             *error = "the agent's guard on rising needs it to decide every frame, with a delay";
             return false;
@@ -851,7 +863,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // risk:1 (Risk)
     risk = Risk();
-    if (Has(names, "risk")) {
+    if (versions.count("risk")) {
         if (frameSkip != 1 || delay <= 0) {
             *error = "the agent's raw specials by their accounts need it to decide every "
                      "frame, with a delay";
