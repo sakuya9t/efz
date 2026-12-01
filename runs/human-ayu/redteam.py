@@ -211,7 +211,7 @@ class Planner:
                     done[j] = True
                     over[j] = t
                 if track and (done[j] or t == longest - 1):
-                    ends[j] = np.concatenate([views[j, -1], feats[j]])[:self.width]
+                    ends[j] = model_input(views[j, -1], feats[j], self.width)
                     steps[j] = t + 1
             if self.ending:  # how each option leaves the victim, to a little after its end
                 act = np.round(obs[:n, side, OPP_ACTION]).astype(int)

@@ -325,6 +325,7 @@ std::vector<unsigned char> TinyFile(const Tiny& t)
     std::string text = "name=tiny\ncharacter=1\nframe_skip=" + std::to_string(t.frameSkip) +
                        "\nhistory=" + std::to_string(t.history) + "\ndelay=" +
                        std::to_string(t.delay) + "\nwidth=" + std::to_string(width) +
+                       "\nview=" + std::to_string(kObsDim) + // (the game's view: policy:2's key)
                        "\nactions=" + std::to_string(actions) + "\ntable=" + table +
                        "\nfeatures=flat\nactivation=relu\nlayers=0\n";
     if (!t.routes.empty())

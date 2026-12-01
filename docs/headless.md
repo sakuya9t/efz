@@ -306,10 +306,14 @@ viewer, 6 floats each, then each player's own gauge, 2 floats. `env.observation_
 | Each player's own gauge | what the character's own HUD gauge shows and no other number has: Ikumi's stocks (the pips and the part filled to the next, / 8: her specials are the stronger ones at 3 and at 6), and the time left of her powered mode (/ 1260 frames); 0 for the other characters |
 
 The gauges are the last four numbers (version 11 of the library); the 168 before them are
-where they were. A model or an agent file made on those 168 plays on: the game's player
-reads the width a file was made with (`port/agent/policy.cpp`), `efz_env.agent.Agent` its
-settings' `view`, and `efz_env.history.model_input` puts a model's input together from a
-view of either width.
+where they were. A model or an agent file made on those 168 plays on. An agent file made on
+the 172 says so (the key `view`, module `policy:2`: a game from before refuses it); one
+without the key is played on its 168, its input history kept after the game's whole view
+(`port/agent/policy.cpp`). In Python a model's settings carry `view` (`bc.py` and
+`finetune.py` write it; none: 168): `efz_env.agent.Agent` cuts the view to it, and
+`efz_env.history`'s `model_input` and `as_model` put a model's input together from a view,
+or from an environment's rows, of either width (`efz_env.sb3.frozen` and the stacked
+opponents use the second).
 
 The action and character numbers are categorical, as numbers: a network does better
 with an embedding of them than with the numbers themselves.

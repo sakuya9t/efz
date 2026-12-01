@@ -25,13 +25,36 @@ from .actions import A, BACK, DOWN, FORWARD, UP
 FEATURES = 6  # per step: forward-back, up-down, A, B, C, D pressed
 
 
-def model_input(view, history, width):
+VIEW, VIEW_BEFORE = 172, 168  # the game's view, and the one before the characters' gauges
+
+
+def view_of(width):
+    """The view a model that takes `width` numbers was made on, where its settings do not
+    say (their `view`): the game's when the width is that and whole steps of input
+    history, else the 168 before the characters' gauges (every model made until round 37:
+    their widths are 168 and whole steps, or less than the view)."""
+    rest = width - VIEW
+    return VIEW if rest >= 0 and rest % FEATURES == 0 else VIEW_BEFORE
+
+
+def model_input(view, history, width, base=None):
     """A model's input from the game's view (or views, a row each) and its input
-    history's features: the numbers of the view it was trained on (its `width` less the
-    history's: a model made before the characters' gauges were in the view has the first
-    168), then the history."""
+    history's features: the view it was made on (`base`: its settings' `view`, or
+    view_of(width)), then the history, cut to its width."""
     view, history = np.asarray(view), np.asarray(history)
-    return np.concatenate([view[..., :max(0, width - history.shape[-1])], history], axis=-1)
+    base = view_of(width) if base is None else base
+    return np.concatenate([view[..., :base], history], axis=-1)[..., :width]
+
+
+def as_model(obs, width, base=None):
+    """Rows of an environment's observation (the game's view, then what was appended:
+    the input history...) as a model of `width` numbers takes them: without the part of
+    the view after the one it was made on."""
+    obs = np.asarray(obs)
+    base = view_of(width) if base is None else base
+    if base < VIEW and obs.shape[-1] > VIEW_BEFORE:
+        obs = np.concatenate([obs[..., :base], obs[..., VIEW:]], axis=-1)
+    return obs[..., :width]
 
 
 def input_features(controls, previous):

@@ -44,12 +44,14 @@ class Spaces(gymnasium.Env):
         return np.zeros(self.observation_space.shape, np.float32), 0.0, True, False, {}
 
 
-def make_model(folder, efz=True, history=2, delay=3, frame_skip=1, seed=0):
-    """A model of random weights, saved with its config.json; its path."""
+def make_model(folder, efz=True, history=2, delay=3, frame_skip=1, seed=0, view=None):
+    """A model of random weights, saved with its config.json; its path. view: the game's
+    view it is made on (None: the 168 before the characters' gauges, with no word of it
+    in its settings, as every model made before them)."""
     from stable_baselines3 import PPO
     from efz_env.policy import EfzPolicy, policy_kwargs
     th.manual_seed(seed)
-    width = OBS_DIM + 6 * history
+    width = (view or OBS_DIM) + 6 * history
     if efz:
         model = PPO(EfzPolicy, Spaces(width), policy_kwargs=policy_kwargs(width=64), device='cpu',
                     n_steps=64, batch_size=64)
@@ -65,11 +67,84 @@ def make_model(folder, efz=True, history=2, delay=3, frame_skip=1, seed=0):
     model.save(path)
     with open(os.path.join(folder, 'config.json'), 'w') as f:
         json.dump(dict(frame_skip=frame_skip, history=history, delay=delay,
-                       chars=['ayu', None]), f)
+                       chars=['ayu', None], **({'view': view} if view else {})), f)
     return path, model
 
 
 class Export(unittest.TestCase):
+    def test_the_view_with_the_gauges(self):
+        """A model made on the game's view of 172 (the characters' own gauges after the
+        168 before them) is a file that says so (view, policy:2) and plays as its model;
+        one made on the 168 has neither, and its input history is where the game keeps
+        it, after the whole view: the same inputs for a view whatever the gauges are."""
+        from efz_env import _native
+        from efz_env.history import VIEW, VIEW_BEFORE, as_model, model_input, view_of
+        self.assertEqual((_native.OBS_DIM, VIEW, VIEW_BEFORE), (172, 172, 168))
+        self.assertEqual([view_of(w) for w in (168, 172, 168 + 96, 172 + 96, 100)], [168, 172, 168, 172, 168])
+        v, h = np.arange(172.0), -np.arange(1.0, 13.0)
+        np.testing.assert_array_equal(model_input(v, h, 168), v[:168])  # no history: all of its view
+        np.testing.assert_array_equal(model_input(v, h, 168 + 12), np.concatenate([v[:168], h]))
+        np.testing.assert_array_equal(model_input(v, h, 172 + 12), np.concatenate([v, h]))
+        row = np.concatenate([v, h])[None]
+        np.testing.assert_array_equal(as_model(row, 168 + 12)[0], np.concatenate([v[:168], h]))
+        np.testing.assert_array_equal(as_model(row, 172 + 12)[0], row[0])
+        for efz in (True, False):
+            with tempfile.TemporaryDirectory() as folder:
+                path, model = make_model(folder, efz=efz, view=VIEW)
+                out = os.path.join(folder, 'agent.efzagent')
+                self.assertLess(export_agent(path, out)['policy'], 1e-4)
+                keys = read_header(out)[1]
+                self.assertEqual((int(keys['view']), keys['modules']), (172, 'policy:2'))
+                agent = NativeAgent(out)
+                self.assertEqual(agent.width, 172 + 12)
+                # The gauges are its to see: two views that differ in them alone.
+                rng = np.random.default_rng(1)
+                a = rng.random(172).astype(np.float32)
+                a[[2, 3]] = 0
+                b = a.copy()
+                b[168:] = 5.0
+                self.assertFalse(np.allclose(agent.log_probs(np.concatenate([a, np.zeros(12, np.float32)])[None]),
+                                             agent.log_probs(np.concatenate([b, np.zeros(12, np.float32)])[None])))
+                agent.close()
+            with tempfile.TemporaryDirectory() as folder:
+                path, model = make_model(folder, efz=efz)
+                out = os.path.join(folder, 'agent.efzagent')
+                self.assertLess(export_agent(path, out)['policy'], 1e-4)
+                keys = read_header(out)[1]
+                self.assertNotIn('view', keys)
+                self.assertEqual(keys['modules'], 'policy:1')
+                # Played by the game on its view of 172: what the gauges are changes nothing,
+                # and the inputs it played are seen (its history is not where the gauges are).
+                rng = np.random.default_rng(2)
+                views = rng.random((40, 172)).astype(np.float32)
+                views[:, [2, 3]] = 0
+                other = views.copy()
+                other[:, 168:] = 7.0
+                plays = []
+                for vs in (views, other, views[:, :168]):
+                    agent = NativeAgent(out, deterministic=True)
+                    plays.append([agent.step(x) for x in vs])
+                    agent.close()
+                self.assertEqual(plays[0], plays[1])
+                self.assertEqual(plays[0], plays[2])  # (a recorded view of 168: the same)
+                self.assertGreater(len(set(plays[0])), 1)
+                # The same model as an opponent in training (efz_env.sb3.frozen) and as
+                # efz_env.agent.Agent: rows of the environment (the 172, then the input
+                # history) are its 168 and the history, whatever the gauges are.
+                from efz_env.agent import Agent
+                from efz_env.sb3 import frozen
+                hist = rng.integers(-1, 2, (40, 12)).astype(np.float32)
+                want = model.predict(np.concatenate([views[:, :168], hist], 1), deterministic=True)[0]
+                for rows in (views, other):
+                    got = frozen(model, deterministic=True)(np.concatenate([rows, hist], 1))
+                    np.testing.assert_array_equal(got, want)
+                player = Agent(path, n=40, deterministic=True, delay=0)
+                self.assertEqual(player.base, 168)
+                seen = player.view(other)
+                self.assertEqual(seen.shape[1], 168 + 12)
+                np.testing.assert_array_equal(seen[:, :168], other[:, :168])
+                np.testing.assert_array_equal(seen[:, 168:], 0)  # (its own inputs so far: none)
+
     def check(self, efz):
         with tempfile.TemporaryDirectory() as folder:
             path, model = make_model(folder, efz=efz)
@@ -196,8 +271,8 @@ class FileFormat(unittest.TestCase):
             rewrite(out, fmt=2, keys={'modules': 'policy:1,oki:1'})
             with self.assertRaisesRegex(RuntimeError, 'oki:1.*a newer game'):
                 NativeAgent(out)
-            rewrite(out, keys={'modules': 'policy:2'})
-            with self.assertRaisesRegex(RuntimeError, 'policy:2'):
+            rewrite(out, keys={'modules': 'policy:3'})
+            with self.assertRaisesRegex(RuntimeError, 'policy:3'):
                 NativeAgent(out)
             rewrite(out, fmt=3, keys={'modules': 'policy:1'})
             with self.assertRaisesRegex(RuntimeError, 'format 3'):

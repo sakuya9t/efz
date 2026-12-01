@@ -53,6 +53,8 @@ sys.path.insert(0, HERE)
 
 import numpy as np
 
+from efz_env.history import model_input
+
 FRAME, INTRO, ROUND_OVER, COMBO_HITS, OPP_CHARACTER = 0, 2, 3, 30, 66  # efz_env's observation
 
 
@@ -100,8 +102,8 @@ def collect(args):
                     n = len(last['picked'])
                     routes[:n] = [m['index'] for m in last['picked']]
                     dealt[:n] = last['dealt'][:n]
-                    k['view'].append(np.concatenate([seen_view, hist.reshape(-1)])
-                                     [:self.agent.width].astype(np.float32))
+                    k['view'].append(model_input(seen_view, hist.reshape(-1),
+                                                 self.agent.width).astype(np.float32))
                     k['match'].append(i)
                     k['routes'].append(routes)
                     k['dealt'].append(dealt)
@@ -643,8 +645,8 @@ class NetCombo:
         self.steps += len(gate)
         self.played += len(on)
         if len(on):
-            view = torch.as_tensor(np.concatenate([seen[on], a.hist.features()[on]], 1)
-                                   [:, :a.width].astype(np.float32))
+            view = torch.as_tensor(model_input(seen[on], a.hist.features()[on],
+                                               a.width).astype(np.float32))
             with torch.no_grad():
                 logp = self.net(view, a.model.policy.logits(view),
                                 torch.as_tensor(self.mem[on]), torch.as_tensor(self.t[on]))

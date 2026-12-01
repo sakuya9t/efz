@@ -67,6 +67,7 @@ import zipfile
 import numpy as np
 
 from . import _native
+from .history import VIEW, VIEW_BEFORE, view_of
 from .actions import ActionTable
 from .agent import load_config
 
@@ -80,7 +81,10 @@ MODULES = {'policy': 1, 'routes': 1, 'chooser': 1, 'okiplan': 1, 'pressplan': 1,
 # make it so, version by version. okiplan:2: the riser's guard by sight, the bait's worth;
 # okiplan:3: a cornered riser's jump out; okiplan:4: the library's options re-timed to
 # touch as the riser gets up; pressplan:2: the guard by sight.
-LATER = {'routes': ((2, ('route_context_keep',)),),
+# policy:2: the view with the characters' own gauges (the key `view`, 172; a file without
+# it was made on the 168 before them).
+LATER = {'policy': ((2, ('view',)),),
+         'routes': ((2, ('route_context_keep',)),),
          'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',)), (4, ('oki_meaty', 'oki_touch', 'oki_walk', 'oki_lead', 'oki_ready'))),
          'pressplan': ((2, ('press_sight',)),)}
 
@@ -865,6 +869,11 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
     model = PPO.load(model_path, device='cpu')
     policy = model.policy
     width = int(model.observation_space.shape[0])
+    # The game's view it was made on: its settings' `view`, else as its width says.
+    view = int(cfg.get('view') or view_of(width))
+    BEFORE = VIEW_BEFORE
+    if view not in (VIEW, VIEW_BEFORE):
+        raise ValueError(f'{model_path}: a view of {view} numbers ({VIEW}, or {VIEW_BEFORE} before the gauges)')
     table = ActionTable().table  # as efz_env.agent.Agent plays it
     if model.action_space.n != len(table):
         raise ValueError(f'the model has {model.action_space.n} actions; the game plays '
@@ -914,6 +923,7 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
         'history': int(cfg.get('history', 0)),
         'delay': int(cfg.get('delay', 0)),
         'width': width,
+        **({'view': view} if view != BEFORE else {}),
         'actions': len(table),
         'table': bytes(table).hex(),
         'features': features,

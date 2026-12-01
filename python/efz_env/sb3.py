@@ -39,7 +39,7 @@ from gymnasium import spaces
 from stable_baselines3.common.vec_env.base_vec_env import VecEnv
 
 from .actions import ActionTable
-from .history import Delay, InputHistory
+from .history import Delay, InputHistory, as_model
 from .vec import EfzVecEnv
 
 
@@ -72,7 +72,7 @@ def frozen(model, deterministic=False):
     width = policy.observation_space.shape[0]
 
     def act(obs):
-        actions, _ = policy.predict(obs[:, :width], deterministic=deterministic)
+        actions, _ = policy.predict(as_model(obs, width), deterministic=deterministic)
         return actions
     # What mixture() needs to call it together with others of its architecture.
     act.policy, act.width, act.deterministic = policy, width, deterministic
@@ -137,7 +137,7 @@ class _Stack:
 
     def logits(self, obs):
         import torch
-        x = torch.as_tensor(np.asarray(obs, np.float32)[self.gather][:, :, :self.width])
+        x = torch.as_tensor(as_model(np.asarray(obs, np.float32)[self.gather], self.width))
         with torch.no_grad():
             if self.efz is not None:
                 return self.efz(x)

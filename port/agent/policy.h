@@ -395,8 +395,9 @@ public:
     static bool Peek(const char* path, std::string* name, int* character, std::string* version,
                      std::string* error);
 
-    // The numbers the network takes: the player's view (kObsDim; kObsDimBefore for a
-    // file made before the characters' gauges were in it: View()), then `history` steps
+    // The numbers the network takes: the player's view (kObsDim, the key `view`;
+    // kObsDimBefore for a file with none, made before the characters' gauges were in
+    // it: View()), then `history` steps
     // of its own inputs (6 each), cut to this many.
     int Width() const { return width_; }
     int View() const { return view_; }

@@ -29,7 +29,7 @@ const int kOppCharacter = 66; // opp_character
 const struct {
     const char* name;
     int version;
-} kModules[] = {{"policy", 1}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
+} kModules[] = {{"policy", 2}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
                {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}, {"react", 1}};
 
 int Hits(const float* view)
@@ -453,8 +453,17 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
                  " numbers: more than its view and its history";
         return false;
     }
-    // (the view it was trained on: this game's, or the one before the gauges)
-    view_ = std::min(width_, width_ - history * kInputFeatures >= kObsDim ? kObsDim : kObsDimBefore);
+    // The view it was trained on (policy:2's key `view`): this game's, or with no key
+    // the one before the characters' gauges. (Not read off the width: a network may take
+    // fewer of its input history's numbers than it keeps.)
+    view_ = ToInt(keys, "view", kObsDimBefore);
+    if (view_ != kObsDim && view_ != kObsDimBefore) {
+        *error = "the agent's view has " + std::to_string(view_) + " numbers: this game's has " +
+                 std::to_string(kObsDim) + " (or " + std::to_string(kObsDimBefore) +
+                 ", a file made before the characters' gauges)";
+        return false;
+    }
+    view_ = std::min(view_, width_);
 
     // policy:1
     if (!ReadNet(&net_, keys, tensors, "", "", "pi", "action", width_, view_, "the agent's", error))
