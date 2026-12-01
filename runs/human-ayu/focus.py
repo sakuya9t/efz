@@ -48,6 +48,11 @@ meant to be good at, by tactics.py's definitions, for finetune.py --focus.
     hit of the learner's that begins the hit reaction of an opponent in the air there
     adds CORNER_TIMES of `coef`.
 
+'initiative': a clean hit within four frames of the opponent's wake-up, or a new attack
+    that hits or forces another ordinary guard in the same string (up to 48 frames since
+    its last ordinary guard).
+    An early wake-up guard that Ayu converts pays double. Each string pays once.
+
 Each such event adds `coef` to the step's reward (the game's: damage dealt minus taken
 in full bars, so 0.02 is 200 HP's worth). The learner is player 1; the events are read
 from its current view (as the game is, not as it sees it late). `counts` keeps the
@@ -67,7 +72,7 @@ SETUP_WINDOW = 30
 WAKE_WINDOW = 8       # steps after a knockdown's end in which a reversal is a wake-up one
 RG_WINDOW = 20        # ... after a recoil guard
 REVERSAL_WINDOW = 40  # steps in which a reversal must hit
-FOCUSES = ('setup', 'charge', 'reversal', 'air', 'out', 'press', 'corner')
+FOCUSES = ('setup', 'charge', 'reversal', 'air', 'out', 'press', 'corner', 'initiative')
 AIR_SELF, AIR_OPP = 39, 71  # self_airborne, opp_airborne
 DX, X_SELF, X_OPP, GUARDING_SELF = 4, 13, 45, 21
 OUT_WINDOW = 40       # steps after its air recovery begins in which it must not be caught
@@ -88,6 +93,56 @@ def reversal_moves(char):
     return {int(k, 16) for k, m in data.items()
             if m['invincible'] and m['startup'] is not None and m['level'] >= 10
             and int(k, 16) < tactics.FIRST_OBJECT}
+
+
+class Initiative:
+    """Delayed credit for earning a second contact; a trainer reads actual game frames."""
+
+    def __init__(self, n):
+        self.wake_age = np.full(n, 999)
+        self.guard_age = np.full(n, 999)
+        self.pending = np.zeros(n, bool)
+        self.early_guard = np.zeros(n, bool)
+        self.new_move = np.zeros(n, bool)
+
+    def clear(self, mask):
+        self.wake_age[mask] = self.guard_age[mask] = 999
+        self.pending[mask] = self.early_guard[mask] = self.new_move[mask] = False
+
+    def step(self, prev, now, done, counters):
+        a, o = now[:, ACT_SELF], now[:, ACT_OPP]
+        a0, o0 = prev[:, ACT_SELF], prev[:, ACT_OPP]
+        live = (prev[:, 2] == 0) & (prev[:, 3] == 0) & (now[:, 1] == prev[:, 1])
+        self.clear(~live)
+        rose = (o0 == 0x60) & (o != 0x60) & live
+        self.wake_age = np.where(rose, 0, np.minimum(self.wake_age + 1, 999))
+        self.guard_age = np.minimum(self.guard_age + 1, 999)
+        guard = np.isin(o, PLAIN_GUARDS)
+        contact = guard & ((o != o0) | (now[:, FRAME_OPP] < prev[:, FRAME_OPP]))
+        # Count strikes and throws. Chip on a guard does not open it.
+        hit = ((now[:, 40] < prev[:, 40]) & ~np.isin(o, tactics.GUARDS)) | (
+            np.isin(o, tactics.THROWN) & ~np.isin(o0, tactics.THROWN))
+        hurt = (now[:, 8] < prev[:, 8]) | np.isin(a, tactics.THROWN) | ((a >= 0x32) & (a < 0x60))
+        safe = live & ~hurt
+        self.pending &= safe & ~rose & (self.guard_age <= 48)
+        self.new_move |= self.pending & (a >= tactics.FIRST_OWN) & (
+            (a != a0) | (now[:, 19] < prev[:, 19]))
+        follow = self.pending & self.new_move & (contact | hit)
+        wake_hit = safe & (self.wake_age <= 4) & hit
+        wake_follow = follow & self.early_guard
+        ordinary = follow & ~self.early_guard
+        units = wake_hit.astype(float) + 2*wake_follow.astype(float) + ordinary.astype(float)
+        for key, mask in [('wake_hit', wake_hit), ('wake_follow', wake_follow), ('pressure_follow', ordinary)]:
+            counters[key] += int(mask.sum())
+        self.pending[follow | hit] = False
+        first = safe & contact & ((self.guard_age > 48) | (self.wake_age <= 4))
+        self.pending[first] = True
+        self.early_guard[first] = self.wake_age[first] <= 4
+        self.new_move[first] = False
+        self.guard_age[contact & live] = 0
+        self.wake_age[hurt | contact | hit | np.isin(o, tactics.RG)] = 999
+        self.clear(done)
+        return units
 
 
 class Focus(VecEnvWrapper):
@@ -111,10 +166,13 @@ class Focus(VecEnvWrapper):
         self.held = np.zeros(n, int)           # steps it has been held in a corner
         self.pressed = np.zeros(n, bool)       # ... and guarded or was hit there
         self.since_guard = np.full(n, 999)     # ... since the opponent's guard was touched
+        self.initiative = Initiative(n) if focus == 'initiative' else None
         self.kinds = self._kinds()
         self.counts = dict(events=0, steps=0)
 
     def _kinds(self):
+        if self.focus == 'initiative':
+            return dict(wake_hit=0, wake_follow=0, pressure_follow=0)
         if self.focus == 'corner':
             return dict(contacts=0, opened=0, caught=0, cornered=0)
         return dict(contacts=0, opened=0) if self.focus == 'press' else dict(recoveries=0, corners=0)
@@ -125,6 +183,8 @@ class Focus(VecEnvWrapper):
     def reset(self):
         obs = self.venv.reset()
         self.prev = self._raw().copy()
+        if self.initiative is not None:
+            self.initiative.clear(slice(None))
         self.pending[:] = -1
         self.since_down[:] = 999
         self.since_rg[:] = 999
@@ -135,7 +195,7 @@ class Focus(VecEnvWrapper):
 
     def take(self):
         c = dict(self.counts)
-        if self.focus in ('out', 'press', 'corner'):
+        if self.focus in ('out', 'press', 'corner', 'initiative'):
             c.update(self.kinds)
             self.kinds = self._kinds()
         self.counts = dict(events=0, steps=0)
@@ -151,7 +211,9 @@ class Focus(VecEnvWrapper):
         free = np.isin(a0, tactics.FREE) & ~np.isin(o0, tactics.FREE)
         started = (a != a0) & (a >= tactics.FIRST_OWN) & free
         bonus = np.zeros(len(a))
-        if self.focus == 'setup':
+        if self.initiative is not None:
+            bonus = self.coef * self.initiative.step(prev, now, done, self.kinds)
+        elif self.focus == 'setup':
             objects_before = (prev[:, OBJECTS] > 0).sum(1)
             objects = (now[:, OBJECTS] > 0).sum(1)
             new = started & (self.pending < 0)

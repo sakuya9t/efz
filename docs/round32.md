@@ -71,6 +71,27 @@ The improvement repeated outside development and clears the staging gate. The cl
 
 The Windows x64 bundle contains the frozen checkpoint and a matching game executable. The Windows game played a full match against Mishio under Wine's desktop renderer, won 2–0, chose a route in 65 of 83 requests and logged a clean exit. A separate 600-frame desktop run entered the fight and exited normally at its frame limit. Wine's optional forced-offscreen test hit an assertion in vkd3d during renderer initialization. Linux completed both normal-clock and fast-mode matches. A rebuild from the source replay archive reproduced all 52 tensors and 78 checked gameplay settings. The native test suites passed and the Python suite reported 238 tests with one skip. [Rebuild check](../tmp/round32/rebuild/result.json)
 
+## First live staging session, November 29
+
+All 16 fight headers in session `20261129-205704-89b3` identify P1 as `Ayu round32-recovery-context` and P2 as human. The client briefly selected round 28 in the menu before loading round 32. All 16 fights replayed to their recorded results, with matching action, position, HP and RF checks. Ayu won **10/16 matches and 21/36 rounds**. The earlier tester sessions yielded 7/16 matches with round 28 and 7/12 with round 25. The roster and number of games per character varied across sessions.
+
+| Human character | Ayu match record | Ayu round record |
+|---|---:|---:|
+| Mishio | 1–2 | 2–5 |
+| Nagamori | 0–2 | 0–4 |
+| Sayuri | 1–1 | 3–2 |
+| Kano | 2–1 | 4–3 |
+| Ikumi | 2–0 | 4–1 |
+| EX Nanase | 2–0 | 4–0 |
+| Shiori | 1–0 | 2–0 |
+| Mizuka B | 1–0 | 2–0 |
+
+The game’s combo counter registered 157 Ayu sequences, including single hits. They averaged **1,941 HP**, up from 1,492 over 221 sequences with round 28 and 1,478 over 169 with round 25. Restricting rounds 28 and 32 to the five common characters gives 1,500 and 2,027 HP respectively, still with different matchup weights. On 256 sampled hit positions from the new session, the two planners received identical recorded blind inputs on game copies, with a defender holding back and a 7,700-unit budget. Round 32 gained 302 HP per hit over round 25 (95% interval +241 to +360 resampling whole fights). It improved 137 positions, tied 103 and lost damage on 16. The actual client chose a route on 1,004 of 1,159 requests. It settled 855 plans using the options evaluated by the deadline and dropped zero for lateness. [Paired route results](../tmp/tester1129/route-summary.json)
+
+Mishio and Nagamori together started 81 combo sequences to Ayu’s 29. Against Nagamori alone, Ayu averaged 3,113 HP on contact, but started only seven sequences in four rounds while Nagamori started 29. Sequences beginning with Ayu attacking in the air accounted for 28,444 HP lost against Mishio and 20,780 against Nagamori. Those exchange totals do not say whether Ayu created a blockstring or arrived in time for wake-up. Counting those opportunities directly identifies underused pressure and okizeme as the next training target. [Opportunity counts and timing trials](round33.md) A head-to-head human comparison on a fixed roster would measure how much of the observed win-rate change carries across sessions.
+
+Ayu entered air recovery 78 times, compared with 18 in the round 28 session. On live frames her attack-button rate was 1.78/s overall and 1.61/s while hit or guarding. Against Ikumi the rates reached 2.21/s and 2.61/s, above the respective targets of 2.1 and 2.2. A successful escape or damage prevented requires a separate comparison. [Live match measurements](../tmp/tester1129/metrics.txt)
+
 ## Reproducing the selected build
 
 Set `BASE` to the original round 25 file, `ARCHIVE` to the community archive directory, `DATA` to the EFZ game data and `OUT` to a new output directory. Run from the checkout with the rebuilt headless library and the training Python environment. The actor is constructed from the round 25 weights and cue coefficients. A new PPO optimization run is unnecessary for this experiment.

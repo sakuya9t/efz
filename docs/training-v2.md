@@ -546,7 +546,11 @@ the modules already cover, training the bare policy does not add.
 
 ## Next
 
-**Stage round 32 for fresh human matches.** The clearest reproducible gain is converting a hit into damage. The tester and community branches starting outside combos show little change. Use new human records to measure whether the higher conversion changes live wins and where Ayu still struggles to open a guard. [Round 32 results and staging files](round32.md)
+**Round 32 won 10 of its first 16 live staging matches.** Ayu averaged 1,941 HP per combo sequence. Against Mishio and Nagamori she started 29 sequences to their 81 and won one match in five. The next training target is Ayu’s own pressure and okizeme. In these fights she earned 1.92 wake-ups per live minute and forced contact within four frames on 19 of 66. The new initiative reward credits clean wake-up hits and successful follow-ups after a guarded opener. [Timing trials and training pilot](round33.md) A fixed-roster human retest would establish how much of the win-rate change repeats. [Round 32 results and staging files](round32.md)
+
+Round 34 played through the next exchange and trained two native actors on human openings. Filtering for converted pressure and close wake-ups improved close knockdowns relative to equal-volume imitation. It won 11/12 against the two anti-air opponents on the first seeds and tied round 32 at 17/24 on fresh seeds. It converted six early wake-up blocks into a second attack on the repeat, compared with 19 for round 32. [Round 34 experiments and match results](round34.md)
+
+Round 35 recovered the denominator on those same matches. With impact-based counting, round 34 converted five of seven early ordinary blocks and staging converted 17 of 20. Against the tester, staging forced a second block on all eight opportunities. It touched on time at 19 of 49 close wake-ups and on none of 17 distant ones. A distance-conditioned standing B won 24/24 in its first fresh panel, including four extra anti-air wins. On 54 fresh matches it won 45 to staging’s 43, with 76 clean first hits within 16 frames for each arm and one fewer anti-air win. Staging stays on round 32. [Training, full matches and independent repeats](round35.md)
 
 1. The community's games with `round25`: the records of many players, read as the
    tester's were (where the HP goes by situation, under whose pressure, with objects out,

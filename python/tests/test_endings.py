@@ -528,6 +528,35 @@ class Press(unittest.TestCase):
         v[focus.AIR_OPP] = float(air)
         return v
 
+    def test_initiative_needs_a_second_move_after_the_block(self):
+        rise, free, guard = self.view(0x60), self.view(), self.view(0x97)
+        guard[18] = 0xc9
+        next_move = self.view(0x97, 5)
+        next_move[18] = 0xcc
+        blocked = next_move.copy()
+        blocked[51] = 0
+        for start, expected, key in [(rise, 1., 'wake_follow'), (free, .5, 'pressure_follow')]:
+            total, stats = self.play([start, guard, next_move, blocked, next_move, blocked], 'initiative')
+            self.assertEqual((total, stats[key]), (expected, 1))
+        total, _ = self.play([rise, guard, guard, guard], 'initiative')
+        self.assertEqual(total, 0)
+        punished = next_move.copy()
+        punished[18] = 0x3b
+        total, _ = self.play([rise, guard, punished, next_move, blocked], 'initiative')
+        self.assertEqual(total, 0)
+        next_round = next_move.copy()
+        next_round[1] = 2
+        total, _ = self.play([rise, guard, next_round, next_move, blocked], 'initiative')
+        self.assertEqual(total, 0)
+
+    def test_initiative_rewards_a_clean_wakeup_hit_only_in_window(self):
+        rise, free, hit = self.view(0x60), self.view(), self.view(0x3b)
+        rise[40] = free[40] = 1.
+        hit[40] = .9
+        for delay in (0, 4, 5):
+            total, stats = self.play([rise] + [free]*delay + [hit]*8, 'initiative')
+            self.assertEqual((total, stats['wake_hit']), (.5, 1) if delay <= 4 else (0., 0))
+
     def test_in_a_corner_the_pressure_pays_double_and_a_jump_out_caught_pays(self):
         """corner: press's events CORNER_TIMES as much with the opponent held in a corner,
         and a hit on the opponent in the air there (its jump out caught)."""
