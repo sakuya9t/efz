@@ -98,11 +98,15 @@ def libraries(args):
 
 def one_file(model, char, library, out, delay, confirm, per_start, version, okiplan=None,
              pressplan=None):
-    """model (a model.zip with its config.json beside it) as an agent file at out; okiplan,
-    pressplan: its planners (export_agent's), or None."""
+    """model (a model's zip with its settings beside it: config.json, or NAME.config.json
+    for NAME.zip) as an agent file at out; okiplan, pressplan: its planners
+    (export_agent's), or None."""
+    from efz_env.agent import load_config
     from efz_env.export import export_agent
     with tempfile.TemporaryDirectory() as folder:
-        cfg = json.load(open(os.path.join(os.path.dirname(model), 'config.json')))
+        cfg = load_config(model)
+        if not cfg:
+            sys.exit(f'{model}: no settings beside it')
         if delay is not None:
             cfg['delay'] = int(delay)
         json.dump(cfg, open(os.path.join(folder, 'config.json'), 'w'))
