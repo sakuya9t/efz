@@ -116,6 +116,16 @@ DRILLS = {
               "rise 11% and 54% (people's replays, 22 November), where gaps' jump out "
               "every time and its corner rows measure the script; here the opponent stays, "
               "and what the agent's pressure does with a guard that holds is counted"),
+    'risers': (['kano', 'mishio', 'sayuri', 'ikumi', 'mizukab', 'nayukib', 'nanase', 'kaori'],
+               'file=exploiter18/combos.efzagent;wake=0.11,blind=1,wbutton=0.18,wjump=0.065,'
+               'patient=0.8,sight=14,fuzzy=0.45,tech=1,techsafe=1,techhit=1',
+               "the agent's okizeme against risers as people are (advantages.py's wbutton, "
+               "wjump, sight, fuzzy): on a rising they reverse 11% of the time, press a button "
+               "18%, jump 6.5% and otherwise guard by what they saw 14 steps ago, standing "
+               "under an agent in the air, 45% of those guards holding an empty jump's low; "
+               "and they recover in the air out of combos, so that the knockdowns are as few "
+               "as against the tester (1.5 a minute, 38% of the bigger combos' ends). The "
+               "league's own risers answer an okizeme with a move, where people guard"),
 }
 
 # (name, drill, path, better: +1 more is better or -1, what). The path is into the
@@ -231,6 +241,15 @@ MEASURES = [
     ('stays: corner air moves', 'stays', ('side', 'corner', 'hold', 'air_moves'), -1,
      'the share of its moves in a corner stay made in the air there'),
     ('okizeme net', 'reversal', ('side', 'net_ledger', 'my okizeme', 'net'), +1, 'HP a minute net on its okizeme against reversals'),
+    ('risers: wins', 'risers', ('win',), +1, 'matches won against risers as people are'),
+    ('risers: own HP lost', 'risers', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('risers: okizeme net', 'risers', ('side', 'net_ledger', 'my okizeme', 'net'), +1,
+     'HP a minute net on its okizeme there'),
+    ('risers: okizeme a minute', 'risers', ('side', 'okizeme', 'per_min'), +1, 'its knockdowns a minute there'),
+    ('risers: meaty', 'risers', ('side', 'okizeme', 'meaty'), +1,
+     'knockdowns with a move of its out as the opponent rose there'),
+    ('risers: hit first', 'risers', ('side', 'okizeme', 'result', 'attacker'), +1, 'knockdowns after which it hit first'),
+    ('risers: hit back', 'risers', ('side', 'okizeme', 'result', 'defender'), -1, 'knockdowns after which it was hit first'),
     ('punishes', 'reversal', ('side', 'faced_raw', 'punished'), +1, "the opponent's missed risky moves it punished"),
 ]
 

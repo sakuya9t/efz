@@ -29,7 +29,7 @@ const int kOppCharacter = 66; // opp_character
 const struct {
     const char* name;
     int version;
-} kModules[] = {{"policy", 1}, {"routes", 2}, {"chooser", 1}, {"okiplan", 3},
+} kModules[] = {{"policy", 1}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
                {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}};
 
 int Hits(const float* view)
@@ -675,6 +675,11 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
         mix.sight = std::min(60, std::max(0, ToInt(keys, "oki_sight", 0)));
         mix.bait = std::max(0.0f, ToFloat(keys, "oki_bait", 0));
         mix.out = ToInt(keys, "oki_out", 0) != 0;
+        mix.meaty = std::min(60, std::max(0, ToInt(keys, "oki_meaty", 0)));
+        mix.touch = std::max(0.0f, ToFloat(keys, "oki_touch", 0));
+        mix.walk = std::max(0, ToInt(keys, "oki_walk", 0));
+        mix.lead = ToInt(keys, "oki_lead", 0) != 0;
+        mix.ready = ToInt(keys, "oki_ready", 0) != 0;
         mix.source = keys["oki_source"];
     }
 
@@ -1682,7 +1687,13 @@ void Player::OkiBegin(const float* view, bool deterministic)
     std::vector<float> hist = inputs_, in(in_.size());
     uint8_t prev = prev_;
     std::vector<int> actions;
-    for (int k = 0; k < delay; k++) {
+    // (oki_ready: a knockdown it saw coming, the hit of its own that made it `delay` frames
+    // old or more: nothing of its own play before the plan. The planner then has the
+    // `think` frames alone to work in, 150 ms of spare time where a plan takes the
+    // tester's machine 100-160 ms: one not done is chosen from the options played by then,
+    // OkiResult)
+    const bool ready = policy_->mix.ready && planner_ && Hits(view) > 0 && hitAge_ >= delay;
+    for (int k = 0; k < delay && !ready; k++) {
         std::copy(seen_.begin() + (size_t)(delay - k) * kObsDim,
                   seen_.begin() + (size_t)(delay - k + 1) * kObsDim, in.begin());
         std::copy(hist.begin(), hist.end(), in.begin() + kObsDim);
@@ -1690,20 +1701,14 @@ void Player::OkiBegin(const float* view, bool deterministic)
         actions.push_back(a);
         Push(hist, prev, policy_->table[a]);
     }
-    // (then a crouching guard while the planner works on: the plan is for after it)
-    int guard = 0;
-    for (int a = 0; a < policy_->Actions(); a++) {
-        if (policy_->table[a] == 0x06)
-            guard = a;
-    }
-    for (int k = 0; k < policy_->mix.think; k++) {
-        actions.push_back(guard);
-        Push(hist, prev, policy_->table[guard]);
-    }
+    // (then the frames the planner works in, its own to fill: a crouching guard, or the way
+    // in; the plan is for after them)
+    const size_t own = actions.size();
     double shares[kAnswers];
     counts_.Belief(policy_->mix.prior, shares, policy_->mix.sight > 0);
-    mix_->Begin(side_, actions, hist.data(), prev, deterministic, shares);
-    Queue(actions, 0, (size_t)delay);
+    mix_->Begin(side_, actions, hist.data(), prev, deterministic, shares, nullptr, policy_->mix.think);
+    actions.insert(actions.end(), mix_->prelude.begin(), mix_->prelude.end());
+    Queue(actions, 0, own);
     okiPending_ = true;
     okiWanted_ = false;
     okiOn_ = false;
@@ -1930,11 +1935,21 @@ void Player::OkiResult(const float* view)
     okiPending_ = false;
     Clock::time_point t0 = Clock::now();
     bool done = mix_->Done();
+    // (okiplan:4: a plan not done is drawn from the options played by now, at once: the
+    // game waits only for one that has none yet)
+    if (!done && mix_->Settle()) {
+        oki_.settled++;
+        done = true;
+    }
     if (!done) {
         Clock::time_point until = patienceMs_ < 0 ? Clock::time_point::max()
             : t0 + std::chrono::duration_cast<Clock::duration>(
                        std::chrono::duration<double, std::milli>(patienceMs_));
         done = mix_->Work(until);
+        if (!done && mix_->Settle()) {
+            oki_.settled++;
+            done = true;
+        }
     }
     double waited = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     oki_.waitedMs += waited;

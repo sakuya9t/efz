@@ -167,7 +167,7 @@ def parse():
                         "(--vs-habits) are a set's, and the memory is kept over it "
                         "(default: every match a set)")
     p.add_argument('--focus', choices=('setup', 'charge', 'reversal', 'air', 'out', 'press',
-                                       'corner'),
+                                       'corner', 'initiative'),
                    help="a shaping reward (focus.py)")
     p.add_argument('--focus-coef', type=float, default=0.02)
     p.add_argument('--press-cost', type=float, default=0,
@@ -1144,6 +1144,8 @@ def main():
                             ep_return=float(np.mean(returns)) if returns else None,
                             focus_per_min=focus_rate, practice=trials, assist=assist,
                             vs_assist=vs_plans, modules=played, eval=results))
+        if args.focus == 'initiative':
+            history[-1]['initiative'] = {k: focus[k] for k in ('wake_hit', 'wake_follow', 'pressure_follow')}
         print(f'[{model.num_timesteps / 1e6:.1f}M steps, {seconds:.0f}s + eval {eval_seconds:.0f}s, '
               f'L{level}, KL {model.policy.prior_kl:.3f}'
               + ('' if getattr(model.policy, 'prior_where_seen', None) is None else

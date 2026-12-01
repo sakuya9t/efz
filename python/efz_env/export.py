@@ -78,9 +78,10 @@ MODULES = {'policy': 1, 'routes': 1, 'chooser': 1, 'okiplan': 1, 'pressplan': 1,
 # A module's later version, written only for a file that uses what it added (so a file
 # without is one every game that plays the first version still loads): the keys that
 # make it so, version by version. okiplan:2: the riser's guard by sight, the bait's worth;
-# okiplan:3: a cornered riser's jump out; pressplan:2: the guard by sight.
+# okiplan:3: a cornered riser's jump out; okiplan:4: the library's options re-timed to
+# touch as the riser gets up; pressplan:2: the guard by sight.
 LATER = {'routes': ((2, ('route_context_keep',)),),
-         'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',))),
+         'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',)), (4, ('oki_meaty', 'oki_touch', 'oki_walk', 'oki_lead', 'oki_ready'))),
          'pressplan': ((2, ('press_sight',)),)}
 
 
@@ -139,8 +140,9 @@ def load_routes(path):
 # spare time affords.
 OKI_OPTIONS = dict(per_plan=6, per_class=2, window=45, wait=40, tolerance=24,
                    temperature=200.0, doubt=0.0, hit_worth=1300.0, hurt_worth=1200.0,
-                   prior=6.0, decay=0.7, skip=0.0, think=0, sight=0, bait=0.0, out=0)
-OKI_LATER = ('sight', 'bait', 'out')  # (okiplan:2's and 3's: written only where they are not 0)
+                   prior=6.0, decay=0.7, skip=0.0, think=0, sight=0, bait=0.0, out=0, meaty=0,
+                   touch=0.0, walk=0, lead=0, ready=0)
+OKI_LATER = ('sight', 'bait', 'out', 'meaty', 'touch', 'walk', 'lead', 'ready')  # (okiplan:2's to 4's: written only where they are not 0)
 WAKE_HOLD = 3  # runs/human-ayu/advantages.py's: the steps a riser's reversal button is held
 
 
@@ -1676,7 +1678,11 @@ class NativeAgent:
         plan may take `cost` frames on copies (one of its own play's counts `own`; 0: no
         limit), and one not done by then is chosen from the options played so far (settle)
         or dropped whole. stats()'s route_late and route_settled count them. The user's
-        machine, 16-19 November: about 7,700 at own 27 (26% of the plans late)."""
+        machine, 16-19 November: about 7,700 at own 27 (26% of the plans late); 28-29
+        November, with the wider networks: about 3,500 (three in four). Its okizeme plans
+        are limited the same way (cost / delay a frame each has before it is due): one not
+        done is dropped (oki_late), or with okiplan:4's settings drawn from the options
+        played by then."""
         f = getattr(self._lib, 'efz_env_agent_plan_budget', None)
         if f is None:
             raise RuntimeError('efz_env: this library has no plan budget: rebuild it')

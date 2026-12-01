@@ -196,7 +196,21 @@ what the agent sees then, it says what each of the library's combos of that move
 first 12) and its own play would deal, and the most promising is played from memory if it
 promises 200 HP more than its own play (`combo_net.py`'s NetPlanner); without a chooser,
 or if it says its own play, the agent plays on by itself. A later plan not done in half a
-frame (8 ms): the combo goes on with the route it is on. The copies' frames are not
+frame (8 ms): the combo goes on with the route it is on.
+
+A plan not done when it is due is chosen from the options played to their end by then
+(`Planner::Settle`), the rest of the route it is on played first. Such a plan takes a
+route only if the route still deals something from there (or more than its own play,
+where that was played), and cuts it one frame after its last hit on the copy. At a
+combo's last hit the rest of a recording deals nothing; kept, its leftover inputs held
+the agent until the combo counter cleared, 54 frames into the knockdown, and the okizeme
+was not planned ("the opponent up too soon"). On the tester's machine three plans in
+four were chosen this way on 28 and 29 November and the okizeme was planned at 53-59% of
+the knockdowns, where the builds before had 79%; with the routes' work limited the same
+way (`evaluate.py --p1-plan-budget 3500,27`) the okizeme is played at 51% of the
+knockdowns without the rule and 96% with it.
+
+The copies' frames are not
 drawn, heard, recorded or sent: no sound (`sound.cpp`), no keys (`input.cpp`, and the
 network match's function keys), no replay written, the fight recorder's tick hooks set
 aside, and when the fight is written back nothing of them is left. With `--fast` (no time
@@ -233,10 +247,31 @@ way to know: each character's reversals on rising and the moves that are invinci
 their start. The file is about 5 MB larger for them.
 
 - **When.** On the frame its opponent is knocked down (as the game is), it chooses its
-  inputs for the 14 frames until it sees the knockdown, as the routes do at a hit, and
-  then `think` frames of crouching guard; the planner works in the game's spare time
-  over those frames, from where they leave the fight. A knockdown at a combo's end
+  inputs for the frames until it sees the knockdown (its `delay`), as the routes do at a
+  hit, and then `think` frames of crouching guard; the planner works in the game's spare
+  time over those frames, from where they leave the fight. A knockdown at a combo's end
   waits until the routes' plan and route are done.
+- **From the knockdown's first frames** (`okiplan:4`; each off unless set). `ready`: a
+  knockdown that comes `delay` frames or more after the hit of its own that made it is
+  one it saw coming (the hit seen, the fall watched: the tester's knockdowns begin 39
+  frames after the agent's last hit, 17 at the least in twenty), and is planned for
+  without the `delay` frames of its own play first. The plan is then due after the
+  `think` frames alone, about 150 ms of the game's spare time where a plan takes
+  100-160: one not done is drawn from the options played against every answer by then
+  (the library's are played first; the log line counts them). `lead`: the `think` frames are the
+  inputs of the library's entry whose player was nearest to where the agent is, that
+  long before the rising, instead of a guard: people are on their way from the
+  knockdown's first frame (from 220 pixels or more they jump and fly in at once), and
+  the entry is still one of the plan's options once those frames are played. `walk`
+  (pixels): where no entry is near, a walk in from further than that. The planner looks
+  these frames up on a copy on the frame the plan is asked for.
+- **Timed to the rising** (`okiplan:4`'s `meaty`, frames; off unless set). Each of the
+  library's options is first played once against a riser that guards. If its first
+  touch comes more than `meaty` frames after the riser's first free one, the entry is
+  taken from that many steps further in (the riser up that much sooner in it), where its
+  player still stood as the agent stands and had not begun the move's input. People's
+  entries touch within three frames of the rising a third of the time; one that comes
+  later loses to a button.
 - **What it tries.** The library's okizeme whose player stood where the agent stands, as
   many frames before the rising as are left (an entry is played with its recorded rising
   on the frame this opponent rises), at most `per_class` of a kind (how it comes in, how
@@ -253,7 +288,9 @@ their start. The file is about 5 MB larger for them.
   community's players. An option's worth is the HP it took less the HP it lost by
   `window` frames after the rising, a first hit either way counted as a combo; the draw
   is by exp(expected worth / `temperature`), or with `doubt` the mix that still does
-  well if the shares are wrong.
+  well if the shares are wrong. With `touch` (`okiplan:4`; HP) an option that met the
+  riser's guard and left nobody hit is worth that much more against that answer: the
+  turn kept, where a guarded okizeme and a wait otherwise both count nothing.
 - **Playing it.** Once it sees the knockdown and the game is where the plan expected, it
   plays what was drawn, until the inputs end or it sees itself hit. If the okizeme hits,
   the routes plan from that hit with the rest of the okizeme as one of their options.

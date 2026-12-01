@@ -172,6 +172,19 @@ Habits (docs/training-v2-log.md, "Adapting during a match": an opponent a read p
   string goes on as press's (with press at 0 too). It lets go when the agent is up before
   that or lies another way than the probe's, when it is not free itself, and when it is
   not in reach in time.
+- wbutton, wjump, sight: a riser as people are (the community's Ayu replays: risers
+  guard 54-62% of their risings, press a button on 17-19%, reverse on 10-13% and jump on
+  6.5%; of their guards of an attack from the air 95% stand, of one from the ground 92%
+  crouch). wbutton: the share of its risings on which it presses its fastest normal from
+  the step before its first free one, every other step (what a meaty beats and a late
+  okizeme loses to). wjump: the share on which it holds up-back from two steps before.
+  Both are drawn with wake, before patient's share of the rest. sight: N > 0, a patient
+  guard is held by what it saw N steps ago: standing while the agent was in the air,
+  crouching otherwise (0: patient's fixed height, drawn by crouch). fuzzy: the share of
+  those guards held by what it sees now instead (standing under the agent in the air and
+  crouching the step it lands: the guard that holds an empty jump's low, which hit
+  people's risers about half the time). The three with wake, blind=1 and patient are the
+  answers the okizeme planner weighs (port/agent/mix.h).
 - antiair: the share of the agent's jumps at it that it anti-airs (the user's, 21
   November: the agent "relys heavily on air-to-air"; in the user's games the agent in the
   air loses 1,600 to 2,000 HP a minute to moves from the ground, to the league's
@@ -221,6 +234,8 @@ ARM = 30  # steps after a recoil guard in which the agent's next move sets off t
 # 2 3 6C as 623C) until the move starts.
 START, MASH = 8, 12
 PATIENCE = 20     # steps a patient guard is held after a guard ends
+WBUTTON_PRESSES = 4  # wbutton: its normal pressed this many times, every other step
+WJUMP_HOLD = 10      # wjump: steps up-back is held
 RISE_PATIENCE = 40  # and after rising, when it guards on a wake-up (an okizeme is longer than a gap)
 CROUCH = 0.85     # the share of patient guards held crouching (the rest standing)
 JUMP_LATE = 4     # a jump-in's contact this many steps after the agent's first free step (1-2: it whiffs, the riser untouchable)
@@ -243,7 +258,8 @@ THROW_UP = 12     # steps after its own rising in which a person profile's throw
                   # (it fails there: its forward + C comes out as an attack, punished)
 KEYS = ('rg', 'reversal', 'throw', 'damage', 'bait', 'patient', 'wake', 'jumpin', 'blind',
         'crouch', 'habits', 'adapt', 'wide', 'tech', 'techway', 'techsafe', 'techhit',
-        'escape', 'low', 'weak', 'press', 'object', 'meaty', 'antiair', 'mash', 'gap')
+        'escape', 'low', 'weak', 'press', 'object', 'meaty', 'antiair', 'mash', 'gap',
+        'wbutton', 'wjump', 'sight', 'fuzzy')
 OBJECT_FAR = 160      # pixels: the agent this far, on the ground and in no move, is a chance for an object
 OBJECT_AGAIN = 45     # steps from such a chance to the next
 OBJECT_LATE = 10      # steps of its move that may be left when the agent rises
@@ -312,7 +328,8 @@ def parse(spec):
     out = dict(rg=0.0, reversal=0.0, throw=0.0, damage=1.0, bait=0.0, patient=0.0, wake=0.0,
                jumpin=0.0, blind=0.0, crouch=CROUCH, habits=0.0, adapt=0.0, wide=1.0, tech=0.0,
                techway=0.0, techsafe=0.0, techhit=0.0, escape=0.0, low=0.0, weak=0.0, press=0.0,
-               object=0.0, meaty=0.0, antiair=0.0, mash=0.0, gap=0.0)
+               object=0.0, meaty=0.0, antiair=0.0, mash=0.0, gap=0.0, wbutton=0.0, wjump=0.0,
+               sight=0.0, fuzzy=0.0)
     for part in filter(None, (spec or '').split(',')):
         k, v = part.split('=')
         if k not in out:
@@ -505,8 +522,9 @@ class Advantages:
                  patient=0.0, wake=0.0, jumpin=0.0, blind=0.0, crouch=CROUCH, habits=0.0,
                  adapt=0.0, wide=1.0, tech=0.0, techway=0.0, techsafe=0.0, techhit=0.0,
                  escape=0.0, low=0.0, weak=0.0, press=0.0, object=0.0, meaty=0.0,
-                 antiair=0.0, mash=0.0, gap=0.0):
+                 antiair=0.0, mash=0.0, gap=0.0, wbutton=0.0, wjump=0.0, sight=0.0, fuzzy=0.0):
         self.wide, self.tech, self.escape = wide, tech, escape
+        self.wbutton, self.wjump, self.sight, self.fuzzy = wbutton, wjump, int(sight), fuzzy
         self.mash, self.gap = mash, gap
         self.gap_moves = startups(learner) if gap > 0 else {}
         self.object = object
@@ -517,7 +535,7 @@ class Advantages:
         self.aa_cell, self.aa_table = antiairs(char) if antiair > 0 else ((16, 24), {})
         self.air_run = False  # its run leaves the ground (seen once: Sayuri's, Mayu's): it walks in
         self.pace = MEATY_PACE  # the pixels a step its ways to an agent lying have covered, at the most
-        self.poke, self.pokes, self.chains = pokes(char) if press > 0 or meaty > 0 or mash > 0 or gap > 0 \
+        self.poke, self.pokes, self.chains = pokes(char) if press > 0 or meaty > 0 or mash > 0 or gap > 0 or wbutton > 0 \
             else (None, {}, {})
         self.weak, self.weak_area = weak, None
         self.low = low
@@ -536,7 +554,7 @@ class Advantages:
         self.patterns = {m[4] for m in self.moves}
         self.reversal, self.throw, self.bait = reversal, throw, bait
         self.patient, self.wake, self.jumpin = patient, wake, jumpin
-        self.person = patient > 0 or wake > 0 or jumpin > 0  # its throws not as it rises
+        self.person = patient > 0 or wake > 0 or jumpin > 0 or wbutton > 0 or wjump > 0  # its throws not as it rises
         self.theirs = learner_reversals(learner) if bait > 0 else {}
         self.punish_moves = punishers(char) if bait > 0 else []
         self.wake_moves = wake_moves(char) if wake > 0 else []
@@ -589,7 +607,8 @@ class Advantages:
                            wake_reversals=0, baited=0, baited_hit_us=0, bait_punishes=0,
                            bait_punished=0, guards_ended=0, patient_holds=0, rises=0,
                            rise_reversals=0, rise_reversals_blind=0, rise_reversals_held=0, rise_reversals_started=0, rise_reversal_hit=0,
-                           rise_reversal_hit_back=0, rise_patient=0, knockdowns=0,
+                           rise_reversal_hit_back=0, rise_patient=0, rise_buttons=0,
+                           rise_jumps=0, knockdowns=0,
                            jumpins_armed=0, jumpins=0, lowins=0, jumpin_hit=0, jumpin_guarded=0,
                            jumpin_hit_back=0, jumpin_late=0, adapted=0, weak_okizeme=0,
                            weak_okizeme_defence=0, weak_anti_pressure=0, weak_pressure=0,
@@ -647,6 +666,10 @@ class Advantages:
         self.throw_watch = np.zeros(n, int)  # ... a throw's
         self.free_watch = np.zeros(n, int)  # ... its own play's after a guard it didn't hold on from
         self.rise_guard = np.zeros(n, int)  # ... a guard's on rising
+        self.rise_press = np.zeros(n, int)  # wbutton, wjump: steps until its first input, + 1 (0: none)
+        self.rise_kind = np.zeros(n, int)   # 1 a button, 2 a jump
+        self.fuzzy_on = np.zeros(n, bool)   # fuzzy: this patient guard is held by what it sees now
+        self.air_seen = np.zeros((n, max(1, int(getattr(self, 'sight', 0)) + 1)), bool)  # sight: the agent in the air, newest first
         self.object_wait = np.zeros(n, int)  # object: steps until its next chance in the open
         self.object_try = np.zeros(n, int)   # steps left for its move to start
         self.object_min = np.full(n, 8)      # the fewest objects of its own seen out this match
@@ -738,6 +761,8 @@ class Advantages:
         self.down_k[i] = self.jump_watch[i] = 0
         self.jumping[i] = self.decided[i] = False
         self.throw_watch[i] = self.free_watch[i] = self.rise_guard[i] = 0
+        self.rise_press[i] = self.rise_kind[i] = 0
+        self.air_seen[i] = False
         self.press_mode[i] = self.press_step[i] = self.press_wait[i] = 0
         self.object_wait[i] = self.object_try[i] = 0
         self.object_min[i], self.object_act[i] = 8, -1
@@ -924,6 +949,12 @@ class Advantages:
             return dirs, button
         return None
 
+    def draw_guard(self, i):
+        """A patient guard's height (crouch), and whether it is held by what is seen now
+        (fuzzy)."""
+        self.guard_dir[i] = 1 if self.rng.random() < self.k['crouch'][i] else 4
+        self.fuzzy_on[i] = self.fuzzy > 0 and self.rng.random() < self.fuzzy
+
     def step_person(self, i, v, a, o, rose):
         """patient, wake and jumpin: their outcomes seen, and what each starts on this step
         (a wake-up reversal or a jump-in into the queue, a patient guard's steps)."""
@@ -963,19 +994,41 @@ class Advantages:
                 self.jump_watch[i] = 0
         self.agent_k[i] = 0 if o != self.prev_opp[i] else self.agent_k[i] + 1
         self.own_up[i] = 0 if a in DOWN else min(999, self.own_up[i] + 1)
-        if (self.wake > 0 or self.patient > 0) and a == RISING and self.prev[i] != RISING:
+        if self.sight > 0:
+            self.air_seen[i, 1:] = self.air_seen[i, :-1]
+            self.air_seen[i, 0] = v[OPP_AIRBORNE] > 0.5
+        if self.rise_press[i] > 0:  # wbutton, wjump: the input from just before it is up
+            self.rise_press[i] -= 1
+            if self.rise_press[i] == 0 and a == RISING and not self.queue[i]:
+                if self.rise_kind[i] == 1:
+                    d = abs(float(v[DX])) * 640
+                    near = [(m[2], n) for n, m in self.pokes.items() if d <= m[0]] or \
+                        [(m[2], n) for n, m in self.pokes.items()]
+                    name = min(near)[1]
+                    self.queue[i] = [(int(name[0]), name[1]), (int(name[0]), '')] * WBUTTON_PRESSES
+                else:
+                    self.queue[i] = [(7, '')] * WJUMP_HOLD
+        if (self.wake > 0 or self.patient > 0 or self.wbutton > 0 or self.wjump > 0) \
+                and a == RISING and self.prev[i] != RISING:
             self.counts['rises'] += 1
             u = self.rng.random()
             wake, patient = self.k['wake'][i], self.k['patient'][i]
             plan = self.pick_wake(v) if u < wake else None
+            other = self.wbutton + self.wjump if self.pokes or not self.wbutton else self.wjump
             if plan:  # its directions during the rising, the button decided on WAKE_BUTTON before
                 dirs, button = plan
                 self.rise_wait[i] = max(0, self.rise - WAKE_BUTTON - (len(dirs) - 1))
                 self.rise_plan[i], self.rise_delay[i], self.patience[i] = plan, len(dirs) - 1, 0
-            elif wake <= u < wake + (1 - wake) * patient:  # of the rest
+            elif wake <= u < wake + other and self.rise > 0:
+                button = self.pokes and u < wake + self.wbutton
+                self.rise_kind[i] = 1 if button else 2
+                self.rise_press[i] = max(1, self.rise - (1 if button else 2))
+                self.counts['rise_buttons' if button else 'rise_jumps'] += 1
+                self.patience[i] = 0
+            elif wake + other <= u < wake + other + (1 - wake - other) * patient:  # of the rest
                 self.counts['rise_patient'] += 1
                 self.patience[i] = self.rise_guard[i] = self.rise + RISE_PATIENCE
-                self.guard_dir[i] = 1 if self.rng.random() < self.k['crouch'][i] else 4
+                self.draw_guard(i)
         if self.rise_plan[i] is not None:
             if self.rise_wait[i] > 0:  # until its motion's first step
                 self.rise_wait[i] -= 1
@@ -1002,7 +1055,7 @@ class Advantages:
                     self.counts['rise_reversals_held'] += 1
                     self.queue[i] = []
                     self.patience[i] = WAKE_BUTTON + RISE_PATIENCE
-                    self.guard_dir[i] = 1 if self.rng.random() < self.k['crouch'][i] else 4
+                    self.draw_guard(i)
         guarding = a in GUARDS
         if self.mash_watch[i] > 0:  # its button after a guard: who was hit first
             self.mash_watch[i] -= 1
@@ -1040,7 +1093,7 @@ class Advantages:
             elif self.rng.random() < self.k['patient'][i]:
                 self.counts['patient_holds'] += 1
                 self.patience[i] = PATIENCE
-                self.guard_dir[i] = 1 if self.rng.random() < self.k['crouch'][i] else 4
+                self.draw_guard(i)
             else:
                 self.free_watch[i] = FREE_WATCH
         self.guarding[i] = guarding
@@ -1152,6 +1205,8 @@ class Advantages:
             return (6, '') if d > near + 4 else (4, '') if d < near - 4 else (5, '')
         if self.patience[i] > 0:
             self.patience[i] -= 1
+            if self.sight > 0:  # by what it saw: standing under an agent in the air
+                return (4 if self.air_seen[i, 0 if self.fuzzy_on[i] else -1] else 1, '')
             return (int(self.guard_dir[i]), '')
         return None
 
@@ -1533,7 +1588,9 @@ class AdvantagedOpponent:
                                 a.get('low', 0.0), a.get('weak', 0.0), a.get('press', 0.0),
                                 a.get('object', 0.0), a.get('meaty', 0.0),
                                 a.get('antiair', 0.0), a.get('mash', 0.0),
-                                a.get('gap', 0.0))
+                                a.get('gap', 0.0), a.get('wbutton', 0.0),
+                                a.get('wjump', 0.0), a.get('sight', 0.0),
+                                a.get('fuzzy', 0.0))
         self.logic = logic(adv, seed)
         self.alt = logic(alt, seed + 7919) if alt is not None else None
         self.venv = None
@@ -1643,7 +1700,9 @@ class AdvantagedAgent:
                                 adv.get('low', 0.0), adv.get('weak', 0.0), adv.get('press', 0.0),
                                 adv.get('object', 0.0), adv.get('meaty', 0.0),
                                 adv.get('antiair', 0.0), adv.get('mash', 0.0),
-                                adv.get('gap', 0.0))
+                                adv.get('gap', 0.0), adv.get('wbutton', 0.0),
+                                adv.get('wjump', 0.0), adv.get('sight', 0.0),
+                                adv.get('fuzzy', 0.0))
         self.env = self.side = None
 
     def __getattr__(self, name):  # the rest is the agent's

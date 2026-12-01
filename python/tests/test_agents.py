@@ -636,6 +636,64 @@ class PlansAsRedteam(unittest.TestCase):
             native.close()
         env.close()
 
+    def test_a_settled_plan_lets_go_of_a_route_that_deals_nothing(self):
+        """A plan chosen from the options played by its due time takes a route only if it
+        still deals something there (or more than its own play, where that was played):
+        the rest of the route it is on, played first and dealing nothing (a combo's last
+        hit: what the recording went on to press), is let go for its own play. Held on to,
+        it kept the okizeme from being planned until the combo counter cleared."""
+        from efz_env import ActionTable, EfzVecEnv
+        from efz_env.history import InputHistory
+        actions_of = ActionTable()
+        table = actions_of.table
+        idle = next(k for k, a in enumerate(actions_of.actions) if a == (5, ''))
+        env = EfzVecEnv(DATA, 1, num_threads=1, frame_skip=1, skip_noninteractive=False,
+                        autoreset='disabled', max_frames=0)
+        env.set_matches(chars=('ayu', 'mai'), stage=0, cpu=(False, False))
+        hits = self.hits(env, again=True)
+        starters = sorted({h['starter'] for h in hits})
+        rng = np.random.default_rng(13)
+        library = random_routes(rng, starters, per=12, delay=self.DELAY, marks_to=starters)
+        for route in library:  # routes that press nothing: none deals more than the hit's own
+            route['actions'] = np.full_like(route['actions'], idle)
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            export_agent(path, out, check=False, library=library, replan=True)
+            native = NativeAgent(out, deterministic=True)
+            let_go = settled = 0
+            for h in hits[:16]:
+                env.load_state(0, h['state'])
+                actions = np.full(self.DELAY, idle)
+                hist = InputHistory((1,), self.HISTORY)
+                hist.buf[0], hist.prev[0] = h['hist'], h['prev']
+                for a in actions:
+                    hist.push(table[np.array([a])])
+                args = (env, 0, 0, h['starter'], actions, hist.buf[0], int(hist.prev[0]))
+                extra = np.full(60, idle)  # the rest of a route that presses nothing more
+                native.plan_budget(0)
+                whole = native.plan(*args, extra=extra)
+                if whole['outcome'] != 'planned' or len(whole['tried']) < 4:
+                    continue
+                kept = whole['tried'].index(('extra', 0))
+                for share in (8, 4, 2):
+                    native.plan_budget(max(self.DELAY + 2, whole['frames'] // share), settle=True, own=1)
+                    part = native.plan(*args, extra=extra)
+                    if part['outcome'] != 'settled':
+                        continue
+                    settled += 1
+                    j = part['chosen']
+                    if j is not None:  # only a route that deals something from here
+                        self.assertGreater(float(part['dealt'][j]), 0.0)
+                    if float(whole['dealt'][kept]) == 0:  # (played first: always among them)
+                        self.assertIsNone(j)
+                        let_go += 1
+            native.plan_budget(0)
+            self.assertGreater(settled, 2)
+            self.assertGreater(let_go, 0, 'no settled plan whose kept route dealt nothing')
+            native.close()
+        env.close()
+
     def test_context_routes_keep_a_legacy_option_and_retrieve_the_closest(self):
         from pathlib import Path
         from efz_env import EfzVecEnv
@@ -984,6 +1042,54 @@ class OkizemeAsOkiplan(unittest.TestCase):
             self.assertEqual(total['oki_asked'], total['oki_plans'] + total['oki_nothing'] +
                              total['oki_apart'], total)
             self.assertGreater(total['oki_frames'], 0)
+            native.attach(None)
+            native.close()
+            env.close()
+
+    def test_played_in_a_match_from_the_knockdowns_first_frames(self):
+        """okiplan:4's settings (the options re-timed to touch as the riser gets up, a
+        guarded touch's worth, the frames the planner works in played as the library's
+        nearest entry or a walk in): the plans are made from where the game is once those
+        frames were played, as the plain planner's are (none elsewhere: what the planner
+        played on its copy before the plan is what the player then pressed)."""
+        from efz_env import ActionTable, EfzVecEnv
+        table = ActionTable()
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            lib = self.library(False, np.random.default_rng(2)) + \
+                self.library(True, np.random.default_rng(3))
+            export_agent(path, out, check=False,
+                         okiplan=dict(library=lib, answers=self.answers, per_plan=3, window=20,
+                                      tolerance=400, think=4, skip=0.05, meaty=1, touch=150.0,
+                                      walk=70, lead=1, ready=1))
+            native = NativeAgent(out, seed=5)
+            self.assertIn('okiplan:4', native.modules)
+            env = EfzVecEnv(DATA, 1, frame_skip=1, rounds_to_win=2, max_frames=0, seed=3,
+                            autoreset='disabled')
+            rng = np.random.default_rng(0)
+            a = np.zeros((1, 2), np.uint8)
+            total = {}
+            for match in range(6):
+                env.set_matches(chars=('ayu', 'mai'))
+                obs = env.reset()
+                native.attach(env, 0, 0, seed=match) if match == 0 else native.reset(match)
+                for _ in range(20000):
+                    live = obs[0, 0, 2] == 0 and obs[0, 0, 3] == 0
+                    a[0, 0] = native.step(obs[0, 0], live)
+                    a[0, 1] = table.table[rng.integers(9)]  # (it only moves)
+                    obs, _, term, trunc, _ = env.step(a)
+                    if term[0] or trunc[0]:
+                        break
+                for k, v in native.stats().items():
+                    total[k] = total.get(k, 0) + v
+                if total['oki_plans'] >= 3:
+                    break
+            self.assertGreaterEqual(total['oki_plans'], 1, total)
+            self.assertEqual(total['oki_elsewhere'], 0, total)
+            self.assertEqual(total['oki_late'], 0, total)
+            self.assertEqual(total['oki_asked'], total['oki_plans'] + total['oki_nothing'] +
+                             total['oki_apart'], total)
             native.attach(None)
             native.close()
             env.close()

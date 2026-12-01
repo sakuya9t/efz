@@ -35,7 +35,7 @@ def panel(stage):
     return targets + [(c, generation, None) for c in others]
 
 
-def play(job):
+def play(job, intervention=None):
     data, path, dest, char, generation, probability, seed, budget = job
     env = env_for(data)
     mine, foe = NativeAgent(path), NativeAgent(HERE / char / generation / 'combos.efzagent')
@@ -63,9 +63,13 @@ def play(job):
                 v,w = env.obs[0]
                 if int(v[1]) != old_round:
                     defender.clear()
+                    if intervention is not None:
+                        intervention.reset()
                     old_round = int(v[1])
                 live = not (v[2] or v[3])
                 x,y = mine.step(v,live), foe.step(w,live)
+                if intervention is not None:
+                    x = intervention.step(v, x, counts)
                 y = defender.step(w,y)
                 mine.played(x)
                 foe.played(y)

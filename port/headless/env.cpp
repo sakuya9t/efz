@@ -1609,6 +1609,8 @@ int32_t efz_env_agent_attach(EfzAgent* a, EfzEnv* env, int32_t index, int32_t si
     }
     if (!a->policy.mix.Empty() || !a->policy.press.Empty() || a->policy.air.on) {
         a->mix.reset(new agent::MixPlanner(&a->policy, a->world.get(), seed + 2));
+        if (a->planBudget > 0 && a->policy.delay > 0) // (a routes' plan has `delay` frames)
+            a->mix->SetBudget((double)a->planBudget / a->policy.delay, a->planOwn);
         a->player->SetMix(a->mix.get(), side, -1);
     }
     if (a->policy.risk.on)
@@ -1640,6 +1642,8 @@ int32_t efz_env_agent_plan_budget(EfzAgent* a, int32_t cost, int32_t settle, int
     a->planSettle = settle != 0;
     if (a->planner)
         a->planner->SetBudget(cost, own);
+    if (a->mix) // the okizeme's plans too, by the frames each has: cost / delay a frame
+        a->mix->SetBudget(a->policy.delay > 0 ? (double)cost / a->policy.delay : 0, own);
     a->player->SetSettle(a->planSettle);
     return 0;
 }

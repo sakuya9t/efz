@@ -19,6 +19,7 @@ namespace {
 const uint8_t kBack = 0x02;     // efz_env.actions.BACK: back, relative to facing
 const uint8_t kBackPress = 0x12; // redteam.BACK_PRESS: with A, the victim's air recovery
 const int kEndingTail = 12;      // redteam.ENDING_TAIL
+const int kSettledTail = 1;      // frames of a route kept after its last hit, in a plan chosen from some options
 const int kOppAction = 50;       // the view's opp_action
 
 // redteam.LYING and AIR_RECOVERY (src/efz.h: wake-up, the knockdowns, lying; the air
@@ -313,7 +314,11 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         if (o.entry == kOwnPlay) // its history: the controls the game read (info['input'])
             Push(o.history, o.prev, ToScreen(world_->Read(side_), facing[side_]));
         if (o.over < 0) {
-            o.dealt = std::max(o.dealt, (float)(hp0_ - world_->Hp(1 - side_)));
+            float dealt = (float)(hp0_ - world_->Hp(1 - side_));
+            if (dealt > o.dealt) {
+                o.dealt = dealt;
+                o.last = o.t;
+            }
             // Its combo over, or the round (a KO: what it dealt can't grow).
             if (world_->ComboHits(side_) == 0 || world_->Over())
                 o.over = o.t;
@@ -393,8 +398,16 @@ void Planner::Choose(size_t done)
     } else {
         chosen = top + 1 < n && worth[top] > worth[n - 1] ? (int)top : -1;
     }
-    // (its own play last and not played: a route that dealt nothing isn't taken for it)
-    if (ownLast_ && partial && !have[n - 1] && chosen >= 0 && worth[top] <= 0)
+    // A plan chosen from some of its options takes a route as a whole plan does: only one
+    // worth more than its own play, or, its own play not played by then, one that still
+    // deals something. At a combo's last hit the rest of the route it is on deals nothing;
+    // held on to, its leftover inputs kept the agent from its own play and from planning
+    // its okizeme until the combo counter cleared, 54 frames into the knockdown (the
+    // tester's sessions of 28 and 29 November: three plans in four chosen so, and the
+    // okizeme not planned at a knockdown in four for "the opponent up too soon").
+    // (A share of the most, the game's CPU with combos, aims under its own play on purpose.)
+    if (partial && chosen >= 0 &&
+        (have[n - 1] ? share_ >= 1.0f && worth[top] <= worth[n - 1] : worth[top] <= 0))
         chosen = -1;
     route.clear();
     if (chosen >= 0 && options_[top].entry == kExtra) {
@@ -406,6 +419,13 @@ void Planner::Choose(size_t done)
         route.assign(routes.actions.begin() + r.begin + e.at + offset,
                      routes.actions.begin() + r.begin + r.size);
     }
+    // A plan chosen from some of its options is often the combo's last (no later plan
+    // comes to take the route away): the route is cut after the frame it last dealt
+    // something on the copy. What a recording goes on to press after its last hit is not
+    // the combo's, and it kept the okizeme from being planned as above.
+    if (partial && chosen >= 0 && policy_->routes.ending <= 0 && options_[top].last >= 0 &&
+        route.size() > (size_t)options_[top].last + 1 + kSettledTail)
+        route.resize((size_t)options_[top].last + 1 + kSettledTail);
     Finish(kPlanned);
 }
 
