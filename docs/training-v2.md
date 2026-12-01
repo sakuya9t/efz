@@ -52,6 +52,8 @@ Round 31 learned successful ground-attack choices from 432 community replay reco
 
 **Round 32 is ready for staging.** Its recovery and contextual combo routes won 60/72 against frequent challengers and 339/360 against ordinary opponents, up from 48/72 and 314/360. On a separate nine-character roster it won 208/216 against 200/216. All three paired net-HP intervals were positive. Round 25 remains the historical human reference. [Round 32 results](round32.md)
 
+**Round 36 is staged for the tester.** `round36-okizeme` is round 32's policy and libraries with the okizeme planner's `okiplan:4` settings, and it needs a game with the route planner's fix. On the tester's machine the round 28 and round 32 builds planned their okizeme at 53-59% of the knockdowns where the builds before them had 79%: three route plans in four were not done when due, and the rule for such a plan held the agent on its route's leftover inputs. With that fixed, and the library's options timed to the rising and begun from the knockdown's first frames, the agent as the game plays it touches the tester's recorded risings within two frames at 44% of 148 knockdowns for 16%, and hits first after 36% for 29%. No policy was trained. [Round 36](round36.md)
+
 ### Where it stands
 
 Opponents see 11 frames late as it does; 64 matches an opponent; ± is one standard error.
@@ -372,6 +374,13 @@ counted kept between matches, as the game keeps it.
 - **A play-test session of 14-24 games has an error of 10-12 points.** One session cannot
   tell a file from the tester's play that evening.
 - **Every match of an evaluation is a set's first** unless `--sets` is given.
+- **The game's machine is not the evaluation's.** An evaluation works every plan to its
+  end. On the tester's machine 74-77% of the route plans were not done when due in the
+  sessions of 28 and 29 November (28% with `round25`), and what a plan not done does
+  decided whether the okizeme was planned at all. `evaluate.py --p1-plan-budget 3500,27`
+  plays that way, the okizeme's plans included; the game's own log line a fight says what
+  was planned, chosen from part of its options, and dropped. Read it after every
+  play-test.
 - **Frozen copies were broken until round 15**: every training opponent had the critic's
   weights over the actor's and was a pushover (`copy_policy` fixed it; evaluation was
   always right).
@@ -551,6 +560,8 @@ the modules already cover, training the bare policy does not add.
 Round 34 played through the next exchange and trained two native actors on human openings. Filtering for converted pressure and close wake-ups improved close knockdowns relative to equal-volume imitation. It won 11/12 against the two anti-air opponents on the first seeds and tied round 32 at 17/24 on fresh seeds. It converted six early wake-up blocks into a second attack on the repeat, compared with 19 for round 32. [Round 34 experiments and match results](round34.md)
 
 Round 35 recovered the denominator on those same matches. With impact-based counting, round 34 converted five of seven early ordinary blocks and staging converted 17 of 20. Against the tester, staging forced a second block on all eight opportunities. It touched on time at 19 of 49 close wake-ups and on none of 17 distant ones. A distance-conditioned standing B won 24/24 in its first fresh panel, including four extra anti-air wins. On 54 fresh matches it won 45 to staging’s 43, with 76 clean first hits within 16 frames for each arm and one fewer anti-air win. Staging stays on round 32. [Training, full matches and independent repeats](round35.md)
+
+Round 36 found the okizeme lost before the wake-up: plans not made on the tester's machine, knockdowns begun far away, and library entries that touch late. The planner's changes are in the game, not in the policy. What is left of the user's point is how seldom a knockdown comes: 1.7-1.9 a minute against the tester for people's 3.1, with half the bigger combos ending in an air recovery, and a knockdown ending still costs more combo damage than the okizeme returns. [Round 36](round36.md)
 
 1. The community's games with `round25`: the records of many players, read as the
    tester's were (where the HP goes by situation, under whose pressure, with objects out,
