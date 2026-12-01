@@ -170,6 +170,7 @@ private:
         bool started = false;
         int t = 0;
         float dealt = 0;
+        int last = -1;                  // the frame it last dealt more on
         int over = -1;                  // the frame its combo ended on (routes.ending)
         bool down = false, recovered = false; // how it left the victim: lying; recovered in the air
         Snapshot state;             // where it was left, when the work stopped in it

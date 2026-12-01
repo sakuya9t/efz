@@ -636,6 +636,64 @@ class PlansAsRedteam(unittest.TestCase):
             native.close()
         env.close()
 
+    def test_a_settled_plan_lets_go_of_a_route_that_deals_nothing(self):
+        """A plan chosen from the options played by its due time takes a route only if it
+        still deals something there (or more than its own play, where that was played):
+        the rest of the route it is on, played first and dealing nothing (a combo's last
+        hit: what the recording went on to press), is let go for its own play. Held on to,
+        it kept the okizeme from being planned until the combo counter cleared."""
+        from efz_env import ActionTable, EfzVecEnv
+        from efz_env.history import InputHistory
+        actions_of = ActionTable()
+        table = actions_of.table
+        idle = next(k for k, a in enumerate(actions_of.actions) if a == (5, ''))
+        env = EfzVecEnv(DATA, 1, num_threads=1, frame_skip=1, skip_noninteractive=False,
+                        autoreset='disabled', max_frames=0)
+        env.set_matches(chars=('ayu', 'mai'), stage=0, cpu=(False, False))
+        hits = self.hits(env, again=True)
+        starters = sorted({h['starter'] for h in hits})
+        rng = np.random.default_rng(13)
+        library = random_routes(rng, starters, per=12, delay=self.DELAY, marks_to=starters)
+        for route in library:  # routes that press nothing: none deals more than the hit's own
+            route['actions'] = np.full_like(route['actions'], idle)
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            export_agent(path, out, check=False, library=library, replan=True)
+            native = NativeAgent(out, deterministic=True)
+            let_go = settled = 0
+            for h in hits[:16]:
+                env.load_state(0, h['state'])
+                actions = np.full(self.DELAY, idle)
+                hist = InputHistory((1,), self.HISTORY)
+                hist.buf[0], hist.prev[0] = h['hist'], h['prev']
+                for a in actions:
+                    hist.push(table[np.array([a])])
+                args = (env, 0, 0, h['starter'], actions, hist.buf[0], int(hist.prev[0]))
+                extra = np.full(60, idle)  # the rest of a route that presses nothing more
+                native.plan_budget(0)
+                whole = native.plan(*args, extra=extra)
+                if whole['outcome'] != 'planned' or len(whole['tried']) < 4:
+                    continue
+                kept = whole['tried'].index(('extra', 0))
+                for share in (8, 4, 2):
+                    native.plan_budget(max(self.DELAY + 2, whole['frames'] // share), settle=True, own=1)
+                    part = native.plan(*args, extra=extra)
+                    if part['outcome'] != 'settled':
+                        continue
+                    settled += 1
+                    j = part['chosen']
+                    if j is not None:  # only a route that deals something from here
+                        self.assertGreater(float(part['dealt'][j]), 0.0)
+                    if float(whole['dealt'][kept]) == 0:  # (played first: always among them)
+                        self.assertIsNone(j)
+                        let_go += 1
+            native.plan_budget(0)
+            self.assertGreater(settled, 2)
+            self.assertGreater(let_go, 0, 'no settled plan whose kept route dealt nothing')
+            native.close()
+        env.close()
+
     def test_context_routes_keep_a_legacy_option_and_retrieve_the_closest(self):
         from pathlib import Path
         from efz_env import EfzVecEnv

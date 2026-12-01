@@ -196,7 +196,21 @@ what the agent sees then, it says what each of the library's combos of that move
 first 12) and its own play would deal, and the most promising is played from memory if it
 promises 200 HP more than its own play (`combo_net.py`'s NetPlanner); without a chooser,
 or if it says its own play, the agent plays on by itself. A later plan not done in half a
-frame (8 ms): the combo goes on with the route it is on. The copies' frames are not
+frame (8 ms): the combo goes on with the route it is on.
+
+A plan not done when it is due is chosen from the options played to their end by then
+(`Planner::Settle`), the rest of the route it is on played first. Such a plan takes a
+route only if the route still deals something from there (or more than its own play,
+where that was played), and cuts it one frame after its last hit on the copy. At a
+combo's last hit the rest of a recording deals nothing; kept, its leftover inputs held
+the agent until the combo counter cleared, 54 frames into the knockdown, and the okizeme
+was not planned ("the opponent up too soon"). On the tester's machine three plans in
+four were chosen this way on 28 and 29 November and the okizeme was planned at 53-59% of
+the knockdowns, where the builds before had 79%; with the routes' work limited the same
+way (`evaluate.py --p1-plan-budget 3500,27`) the okizeme is played at 51% of the
+knockdowns without the rule and 96% with it.
+
+The copies' frames are not
 drawn, heard, recorded or sent: no sound (`sound.cpp`), no keys (`input.cpp`, and the
 network match's function keys), no replay written, the fight recorder's tick hooks set
 aside, and when the fight is written back nothing of them is left. With `--fast` (no time
