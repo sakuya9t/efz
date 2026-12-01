@@ -302,6 +302,71 @@ struct RiskStats {
     int jumps = 0, jumpsStopped = 0, jumpsLet = 0, jumpsCame = 0; // the same of its jumps (Risk::jump)
 };
 
+// Its reactions (format's react:1): three things a person does by sight, or by how the
+// match has gone, that its own play does not. Each is its own key; the file names those
+// it has.
+//
+// recover (react_recover): its air recoveries near the opponent, by how the two ways out
+// of a fall have gone in this match. A recovery has no invulnerability and starts the
+// opponent's damage scaling again: caught on its first frames it costs a new combo (the
+// tester's corner loop of 30 November: four recoveries, each caught 1 to 11 frames in,
+// 9576 HP), where the fall it replaces is a knockdown and the opponent's okizeme. Which
+// costs less is the opponent's doing, so both are counted: a fall (the air hit reaction
+// it sees itself in) with the opponent seen within recoverNear pixels is drawn for once,
+// and stopped (no button until it sees itself out of the reaction) with the probability
+// 1 / (1 + exp((recovered - stopped) / recoverTemperature)). recovered, stopped: the mean
+// HP swing (the opponent's HP lost less its own, as it sees them, over recoverWindow
+// steps that are its own to play: not in a hit reaction, down, rising or thrown) after the near recoveries it let out, from the recovery's first frame, and
+// after the falls it stopped, from the first frame it could have recovered on (untech
+// 0); each over a prior counting as recoverPrior falls, recoverWorth for a recovery and
+// recoverBase for a fall stopped (below it: its own play recovers, and is right to
+// against most). A fall is followed until its window is over or the next one's begins;
+// while it is, one it has been hit in before hitting anything counts already, as
+// recoverCaught HP lost at least (the loop's next fall is drawn for knowing it). A round
+// that ends in it ends it: the KO's frames are not the agent's to play, so the loser's
+// HP are counted whole when the next round's first frame shows who won. The account is
+// kept from match to match, scaled by recoverDecay.
+//
+// high (react_high: "character:move,move;..."): the opponent's moves that only a standing
+// guard stops, guarded standing by sight. Seen (as its rising's guard sees: Rise::sight
+// steps late) in one of them on the ground, a guard of its own play's (back or down-back
+// and no button) is the standing one, and its rising's guard stands (Rise's stood only
+// under an attacker in the air: the tester's "always hit by on-ground overheads", Ikumi's
+// 66C, Nagamori's 6B, Mishio's 623B, 19 to 23 frames each).
+//
+// grab (react_grab): EX Nanase's command grab, the one combo a press gets out of. While
+// she holds the opponent the game reads its first press (on the hold's sprite frame 2):
+// C escapes her A follow-up, B her B follow-up, and each follow-up that has one after it
+// reads a first press again the same way (src/exnanase_states.cpp). Seeing the hold or
+// such a follow-up, it guesses for that state anew: one of the two buttons, pressed
+// every other step a few times and then nothing (so that the next state's first press
+// is the next guess's), B with the share of her B choices after that state it has seen
+// in the match (one of each counted before any; an escape counts as the choice its
+// button answers).
+struct React {
+    bool on = false;
+    std::vector<int> plain;  // per action, the action of the same direction with no button
+    std::vector<int> byBits; // per control byte, its action (-1: none)
+    bool recover = false;
+    float recoverNear = 130, recoverPrior = 2, recoverWorth = 0, recoverBase = -400;
+    float recoverTemperature = 200, recoverDecay = 0.7f, recoverCaught = 1500;
+    int recoverWindow = 240;
+    bool high = false;
+    std::vector<std::vector<int>> highMoves; // per character number
+    int stand = -1;
+    bool grab = false;
+    int pressB = -1, pressC = -1, idle = -1;
+};
+
+// What its reactions did: falls near the opponent drawn for, stopped, the recoveries followed and of them those it was hit after
+// before it hit, the falls stopped that were followed; steps guarded standing against a
+// move seen; grabs seen, escaped.
+struct ReactStats {
+    int falls = 0, fallsStopped = 0, recoveries = 0, recoveriesCaught = 0, stops = 0;
+    int highSteps = 0;
+    int grabs = 0, grabEscapes = 0, grabB = 0;
+};
+
 // What its risings did: the knockdowns it saw, those the attacker was on, of them the
 // ones guarded through, the steps it held a guard for and of them the standing ones.
 struct RiseStats {
@@ -354,6 +419,7 @@ public:
     Catch air;          // its catch of an air recovery (mix.h); off: none
     Rise rise;          // its own rising guarded by sight; off: none
     Risk risk;          // its raw specials by their accounts; off: none
+    React react;        // its reactions; off: none
     int format = 0;
     std::string modules; // as "policy:1,routes:1"
     std::string version; // the version it was exported as (empty: none given)
@@ -636,6 +702,45 @@ private:
     void JumpSettle();
     int JumpAct(const float* view, int action);
     RiskStats risks_;
+
+    // Its reactions (React).
+    void ReactWatch();
+    void ReactRound();
+    void ReactLast();
+    int ReactAct(int action, bool own);
+    // The press `bits` played `wait` frames from now on the game as it is, the direction
+    // `hold` until then: 1 it touches the opponent, 0 it does not, -1 the agent is hit
+    // first or the press starts no move.
+    bool HighSeen(const float* v) const;
+    bool fallOn_ = false;     // it sees itself in an air hit reaction: drawn for,
+    bool fallStop_ = false;   // stopped,
+    bool fallNear_ = false;   // the opponent near,
+    bool fallFollowed_ = false; // stopped, and followed from where it could have recovered
+    bool recSeen_ = false;    // it sees itself in an air recovery
+    bool recOpen_ = false;    // a fall being followed: the way out of it (0 a recovery,
+    int recArm_ = 0;          // 1 stopped), its age, both HP at its start, hit first in it
+    int recAge_ = 0, recSteps_ = 0;
+    float recHp_ = 0, recOppHp_ = 0;
+    bool recCaught_ = false;
+    double recLost_ = 0;      // its own HP lost in it so far
+    double recCount_[2] = {0, 0}, recTotal_[2] = {0, 0}; // the account, by the way out
+    bool reacted_ = false;    // a view seen since the last match's end
+    int grabLevel_ = -1;      // the state of hers that reads a press it sees itself in (0 the
+                              // hold, 1-3 the follow-ups): the button it presses, the step
+    bool grabPressB_ = false;
+    int grabStep_ = 0;
+    int grabGuess_[4] = {-1, -1, -1, -1}; // this grab's guesses by state (1 B, 0 C, -1 none)
+    int grabLast_ = -1;       // the opponent's action it saw last
+    double grabA_[4] = {0, 0, 0, 0}, grabB_[4] = {0, 0, 0, 0}; // what she did after each, seen
+    int recQuiet_ = 0;        // steps after a round's end in which no fall is followed
+    ReactStats reacts_;
+
+public:
+    const ReactStats& Reacts() const { return reacts_; }
+    // The probability the next fall near the opponent is not recovered from, and the
+    // account's mean of a way out (0 a recovery, 1 a fall stopped), in HP.
+    double RecoverStop() const;
+    double RecoverWorth(int arm) const;
 };
 
 } // namespace agent

@@ -425,6 +425,12 @@ EFZ_ENV_API int32_t efz_env_agent_throw_plan(EfzAgent* agent, EfzEnv* env, int32
 /* An attached agent's catches (16): asked, with a throw found, played, late, elsewhere,
  * none found, apart, frames on copies, milliseconds. */
 EFZ_ENV_API void efz_env_agent_air_stats(const EfzAgent* agent, int32_t* stats);
+/* Its reactions' (the module react:1), this match (12): falls near the opponent drawn
+ * for, stopped; recoveries followed, hit first after; steps guarded standing against a move seen; EX Nanase's grabs
+ * seen, escaped, answered with B; the probability the next fall near the opponent is not
+ * recovered from (x 1000), the account's mean of its recoveries (HP a recovery); the
+ * falls stopped that were followed, the account's mean of those (HP a fall). */
+EFZ_ENV_API void efz_env_agent_react_stats(const EfzAgent* agent, int32_t* stats);
 /* An attached agent's raw specials (12; the module risk:1): presses that would start a
  * move with an account, those stopped, let out, and of the ones let out the moves seen;
  * the same four of its jumps at the opponent (risk_jump), and the jump's account: the

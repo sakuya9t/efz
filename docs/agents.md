@@ -391,6 +391,53 @@ CatchAsAirplan`: from the frame of a recovery the same view expected, the same f
 the recovery left and the same throw as `airplan.live_throw`, and plans made in a match.
 The log has a line a fight ("...'s catches").
 
+## Its reactions
+
+An agent file with the module `react:1` does three things a person does by sight, or by how
+the match has gone, that the trained play does not (`policy.h`'s `React`; docs/round37.md has
+what each was measured against). Each is a key of its own and off unless the file has it.
+
+    export_agent(model, out, parts_from=FILE,
+                 react=dict(recover=1, grab=1, high=react_high(framedata, names)))
+
+- **A standing guard by sight** (`react_high`: `character:move,move;...`). The moves that only
+  a standing guard stops, per character (`export.react_high`: `framedata.json`'s, those that
+  hit 12 frames or later; the jumping normals are left out, an attacker in the air is stood up
+  against already). When the agent sees the opponent in one of them on the ground, a guard of
+  its own play's (back or down-back, no button) is the standing one, and its rising's guard
+  (`rise:1`) stands. It sees the move `rise_sight` frames late (its delay unless that says
+  fewer), so a move that hits before then is not helped.
+- **Its air recoveries by how they have gone** (`react_recover`). A recovery has no
+  invulnerability and starts the attacker's damage scaling again; the fall it replaces ends in
+  a knockdown and the opponent's okizeme. Which costs less is the opponent's doing, so the
+  match counts both. A fall (the air hit reaction as the agent sees it) with the opponent
+  within `react_recover_near` pixels is drawn for once: with the probability
+  1 / (1 + exp((recovered − stopped) / `temperature`)) no button is pressed until it sees
+  itself out of the reaction. `recovered` is the mean HP swing over `window` steps of its own
+  to play (not hit, down, rising or thrown) after the
+  near recoveries it let out, `stopped` the same after the falls it did not recover from
+  (counted from the first frame it could have), each over a prior counting as `prior` falls:
+  `worth` for a recovery, `base` for a fall stopped, lower, so that it recovers as its play
+  does until the match says otherwise. A fall is followed until its window is over or the
+  next begins; one it is hit in before it has hit anything counts from then, as `caught` HP
+  lost at least, so that the next fall of the same loop is drawn for knowing it. The account
+  is kept from match to match, scaled by `decay`. Further away than `near` it recovers as its play
+  says.
+- **EX Nanase's grab guessed out of** (`react_grab`). While she holds the opponent the game
+  reads its first press (on the hold's third sprite frame): C escapes her A follow-up, B her B
+  follow-up, and each follow-up that has one after it reads a first press again the same way
+  (`src/exnanase_states.cpp`). Seeing the hold or such a follow-up, the agent guesses for that
+  state anew: one of the two buttons, four presses every other frame and then nothing, so that
+  the next state's first press is the next guess's. B with the share of her B choices after
+  that state it has seen (one of each counted before any; an escape counts as the choice its
+  button answers; kept from match to match at 0.7). It sees each state `delay` frames in; a
+  press of its own play's before that is the one the game reads.
+
+`tests.test_agents.Reactions`: the guard, the account and the grab on what an agent sees. The
+log has a line a fight ("...'s reactions"), and `NativeAgent.stats()` the same counts
+(`react_*`). `runs/human-ayu/tape37.py` plays each reaction from the moments of a session's
+records that it answers.
+
 ## Over the network
 
 NET PLAY's screen has a row **PLAYED BY**: YOU, or an agent (left and right switch; it is

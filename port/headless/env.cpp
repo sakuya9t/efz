@@ -1648,6 +1648,19 @@ int32_t efz_env_agent_plan_budget(EfzAgent* a, int32_t cost, int32_t settle, int
     return 0;
 }
 
+void efz_env_agent_react_stats(const EfzAgent* a, int32_t* stats)
+{
+    if (!a || !stats)
+        return;
+    const agent::ReactStats& r = a->player->Reacts();
+    int32_t v[12] = {r.falls, r.fallsStopped, r.recoveries, r.recoveriesCaught, r.highSteps,
+                     r.grabs, r.grabEscapes, r.grabB,
+                     (int32_t)lround(a->player->RecoverStop() * 1000),
+                     (int32_t)lround(a->player->RecoverWorth(0)), r.stops,
+                     (int32_t)lround(a->player->RecoverWorth(1))};
+    memcpy(stats, v, sizeof(v));
+}
+
 void efz_env_agent_air_stats(const EfzAgent* a, int32_t* stats)
 {
     if (!a || !stats)

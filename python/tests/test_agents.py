@@ -2311,6 +2311,216 @@ class RiskAsRiskPy(unittest.TestCase):
             agent.close()
 
 
+class Reactions(unittest.TestCase):
+    """The game's reactions (policy.h's React, the module react:1) on what an agent sees:
+    a guard of its own play's stands against a move only a standing guard stops, a fall
+    near the opponent is recovered from or not by the recoveries' account, and EX Nanase's
+    hold is answered with one of the two buttons that escape it."""
+
+    HISTORY, DELAY = 4, 5
+    SELF_ACT, SELF_AIR, SELF_HP, OPP_ACT, OPP_AIR, OPP_HP, OPP_CHAR, DX = 18, 39, 8, 50, 71, 40, 66, 4
+    UNTECH, OPP_FRAME, SELF_ROUNDS, OPP_ROUNDS = 29, 51, 32, 64
+
+    def view(self, rng, **cols):
+        v = rng.random(OBS_DIM).astype(np.float32)  # (noise: its policy presses many things)
+        v[[2, 3, 20, 52, 32, 64, self.SELF_ACT, self.SELF_AIR, self.OPP_ACT, self.OPP_AIR, self.OPP_CHAR]] = 0
+        v[self.SELF_HP] = v[self.OPP_HP] = 1.0
+        v[self.DX] = 100 / 640
+        for k, x in cols.items():
+            v[getattr(self, k.upper())] = x
+        return v
+
+    def play(self, folder, path, name, views, **react):
+        out = os.path.join(folder, name + '.efzagent')
+        export_agent(path, out, check=False, react=react or None)
+        agent = NativeAgent(out, deterministic=False, seed=5)  # (the same draws for every file)
+        got, stats = [agent.step(v) for v in views], agent.stats()
+        agent.close()
+        return got, stats, read_header(out)[1]
+
+    def test_a_standing_guard_by_sight(self):
+        rng = np.random.default_rng(11)
+        ikumi, high = 14, 0xe8
+        seen = [self.view(rng, opp_char=ikumi, opp_act=high) for _ in range(600)]
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=11)  # (one that guards)
+            plain, _, keys = self.play(folder, path, 'plain', seen)
+            self.assertNotIn('react', keys['modules'])
+            guards = [t for t, b in enumerate(plain) if b in (0x02, 0x06)]
+            self.assertTrue([t for t in guards if plain[t] == 0x06])  # (its own play does crouch-guard here)
+            got, stats, keys = self.play(folder, path, 'high', seen, high={ikumi: [high]})
+            self.assertEqual(keys['modules'].split(',')[-1], 'react:1')
+            self.assertEqual(keys['react_high'], '14:0xe8')
+            self.assertNotIn('react_recover', keys)
+            first = guards[0]  # (from its first guard on its inputs, which it sees, differ)
+            self.assertEqual(got[:first], plain[:first])
+            self.assertEqual(got[first], 0x02)
+            self.assertNotIn(0x06, got)  # no crouching guard under the move
+            self.assertEqual(stats['react_high_steps'], got.count(0x02))
+            # Another character's move of that number, or the attacker in the air: its own play.
+            for other in ([self.view(rng, opp_char=ikumi + 1, opp_act=high) for _ in range(100)],
+                          [self.view(rng, opp_char=ikumi, opp_act=high, opp_air=1) for _ in range(100)]):
+                a = self.play(folder, path, 'plain', other)[0]
+                b, stats, _ = self.play(folder, path, 'high', other, high={ikumi: [high]})
+                self.assertEqual(a, b)
+                self.assertEqual(stats['react_high_steps'], 0)
+
+    def test_a_recovery_by_its_account(self):
+        rng = np.random.default_rng(12)
+        fall = dict(self_act=0x3f, self_air=1)
+        near = [self.view(rng, **fall) for _ in range(200)]
+        far = [self.view(rng, dx=300 / 640, **fall) for _ in range(200)]
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            plain = self.play(folder, path, 'plain', near)[0]
+            self.assertTrue([b for b in plain if b & 0xf0])
+            never, stats, _ = self.play(folder, path, 'never', near, recover=1, recover_worth=1e5)
+            self.assertEqual(never, plain)
+            self.assertEqual((stats['react_falls'], stats['react_falls_stopped'], stats['react_recover_stop']), (1, 0, 0))
+            always, stats, keys = self.play(folder, path, 'always', near, recover=1, recover_worth=-1e5)
+            self.assertEqual(always, [b & 0x0f for b in plain])  # no button: nothing recovers it
+            self.assertEqual((stats['react_falls'], stats['react_falls_stopped'], stats['react_recover_stop']), (1, 1, 1000))
+            self.assertEqual(stats['react_stops'], 0)  # (untech never 0 in these views: not followed)
+            self.assertEqual(float(keys['react_recover_near']), 130.0)
+            self.assertNotIn('react_grab', keys)
+            got, stats, _ = self.play(folder, path, 'always', far, recover=1, recover_worth=-1e5)
+            self.assertEqual(got, self.play(folder, path, 'plain', far)[0])  # the opponent far: its own play
+            self.assertEqual(stats['react_falls'], 0)
+            # The account. A recovery out of a fall near the opponent is followed for the
+            # window, and counts what the two HP say at its end (here: hit out of it, which
+            # counts before the end too).
+            window, prior, base = 40, 2, -400
+            out = os.path.join(folder, 'account.efzagent')
+            export_agent(path, out, check=False, react=dict(recover=1, recover_worth=1e5, recover_window=window))
+            agent = NativeAgent(out, deterministic=True)
+            hit = [self.view(rng, **fall) for _ in range(10)] + [self.view(rng, self_act=0x9e, self_air=1) for _ in range(8)] + \
+                  [self.view(rng, self_hp=0.9, **fall) for _ in range(10)]
+            for v in hit:
+                agent.step(v)
+            stats = agent.stats()  # (hit in it, its window not over: 1500 HP at least, for now)
+            self.assertEqual((stats['react_recoveries'], stats['react_recoveries_caught']), (1, 1))
+            self.assertEqual(stats['react_recover_worth'], round((prior * 1e5 - 1500) / (prior + 1)))
+            for v in [self.view(rng, self_hp=0.8) for _ in range(window + self.DELAY)]:
+                agent.step(v)
+            stats = agent.stats()
+            self.assertEqual((stats['react_recoveries'], stats['react_recoveries_caught'], stats['react_stops']), (1, 1, 0))
+            self.assertEqual(stats['react_recover_worth'], round((prior * 1e5 - 0.2 * 9999) / (prior + 1)))
+            self.assertEqual(stats['react_stop_worth'], base)
+            free = [self.view(rng, self_hp=0.8, **fall) for _ in range(10)] + \
+                   [self.view(rng, self_hp=0.8, self_act=0x9d, self_air=1) for _ in range(8)] + \
+                   [self.view(rng, self_hp=0.8, opp_hp=0.95) for _ in range(window + self.DELAY)]
+            for v in free:
+                agent.step(v)
+            stats = agent.stats()
+            self.assertEqual((stats['react_recoveries'], stats['react_recoveries_caught']), (2, 1))
+            self.assertEqual(stats['react_recover_worth'], round((prior * 1e5 - 0.2 * 9999 + 0.05 * 9999) / (prior + 2)))
+            agent.close()
+            # A round lost in a fall it follows: the KO's frames are not its to see, and
+            # the next round's first frame (the opponent's rounds one more, both HP full)
+            # counts all the HP it had.
+            agent = NativeAgent(out, deterministic=True)
+            ko = [self.view(rng, self_hp=0.5, **fall) for _ in range(10)] + \
+                 [self.view(rng, self_hp=0.5, self_act=0x9e, self_air=1) for _ in range(8)] + \
+                 [self.view(rng, self_hp=0.3, **fall) for _ in range(6)]
+            for v in ko:
+                agent.step(v)
+            self.assertEqual(agent.stats()['react_recoveries'], 1)
+            agent.step(self.view(rng, opp_rounds=1))
+            self.assertEqual(agent.stats()['react_recover_worth'], round((prior * 1e5 - 0.5 * 9999) / (prior + 1)))
+            for v in [self.view(rng, opp_rounds=1) for _ in range(window + 2 * self.DELAY)]:
+                agent.step(v)  # (and nothing more of it once the new round is seen)
+            stats = agent.stats()
+            self.assertEqual(stats['react_recover_worth'], round((prior * 1e5 - 0.5 * 9999) / (prior + 1)))
+            self.assertEqual(stats['react_recoveries'], 1)
+            agent.close()
+            # A double KO at match point: the game scores it for neither, and both HP come
+            # back. Both lost all they had.
+            agent = NativeAgent(out, deterministic=True)
+            for v in [self.view(rng, self_hp=0.5, opp_hp=0.4, **fall) for _ in range(10)] + \
+                     [self.view(rng, self_hp=0.5, opp_hp=0.4, self_act=0x9e, self_air=1) for _ in range(8)] + \
+                     [self.view(rng, self_hp=0.3, opp_hp=0.2, **fall) for _ in range(6)]:
+                agent.step(v)
+            agent.step(self.view(rng))
+            self.assertEqual(agent.stats()['react_recover_worth'], round((prior * 1e5 + (0.4 - 0.5) * 9999) / (prior + 1)))
+            agent.close()
+            # A match that ends in a fall it follows (next_match, as the game's Reset): the
+            # last frame it was given is what the fall counts.
+            agent = NativeAgent(out, deterministic=True)
+            for v in ko:
+                agent.step(v)
+            agent.next_match()
+            self.assertEqual(agent.stats()['react_recover_worth'], round((prior * 1e5 - 0.7 * 0.2 * 9999) / (prior + 0.7)))  # (kept at 0.7 into the next match)
+            agent.close()
+            # A fall it stops is followed from the first frame it sees it could have
+            # recovered on (untech 0), the same way, into the other half of the account.
+            out = os.path.join(folder, 'stopped.efzagent')
+            export_agent(path, out, check=False, react=dict(recover=1, recover_worth=-1e5, recover_window=window))
+            agent = NativeAgent(out, deterministic=True)
+            combo = [self.view(rng, **fall) for _ in range(10)] + \
+                    [self.view(rng, self_hp=0.9, **fall) for _ in range(10)]  # (hit in it, not yet free)
+            down = [self.view(rng, self_hp=0.9, untech=0, **fall) for _ in range(10)] + \
+                   [self.view(rng, self_hp=0.85) for _ in range(window + self.DELAY)]
+            for v in combo:
+                agent.step(v)
+            self.assertEqual(agent.stats()['react_stops'], 0)
+            for v in down:
+                agent.step(v)
+            stats = agent.stats()
+            self.assertEqual((stats['react_falls_stopped'], stats['react_stops'], stats['react_recoveries']), (1, 1, 0))
+            self.assertEqual(stats['react_stop_worth'], round((prior * base - 0.05 * 9999) / (prior + 1)))
+            agent.close()
+
+    def test_ex_nanases_hold_guessed_out_of(self):
+        rng = np.random.default_rng(13)
+        hers, hold, escaped, follow_a, follow_b = 12, 0xfe, 0x102, 0xff, 0xfb
+        see = lambda n, **cols: [self.view(rng, opp_char=hers, **cols) for _ in range(n)]
+        views = see(20) + see(6, opp_act=hold, opp_frame=0) + see(30, opp_act=hold, opp_frame=2) + \
+                see(20, opp_act=follow_a, opp_frame=3) + see(20, opp_act=escaped)
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            plain = self.play(folder, path, 'plain', views)[0]
+            got, stats, keys = self.play(folder, path, 'grab', views, grab=1)
+            self.assertEqual(int(keys['react_grab']), 1)
+            at = 20 + self.DELAY  # (it sees the hold `delay` steps after it begins)
+            self.assertEqual(got[:at], plain[:at])
+            self.assertEqual(got[at:at + 6], [0x00] * 6)  # the hold reads no press yet
+            held = got[at + 6:at + 36]
+            button = held[0]
+            self.assertIn(button, (0x20, 0x40))
+            # One button, four presses every other step, then nothing: the follow-up's
+            # first press is its own guess's.
+            self.assertEqual(held, [button, 0x00] * 4 + [0x00] * 22)
+            after = got[at + 36:at + 56]
+            self.assertIn(after[0], (0x20, 0x40))
+            self.assertEqual(after, [after[0], 0x00] * 4 + [0x00] * 12)
+            self.assertEqual(got[at + 56:], plain[at + 56:])
+            self.assertEqual((stats['react_grabs'], stats['react_grab_escapes']), (1, 1))
+            # Her B follow-ups seen: B more often than C. An escape counts as the choice
+            # its button answers, so one who always takes B is read whether it gets out
+            # or not.
+            out = os.path.join(folder, 'grab.efzagent')
+            for escapes in (False, True):
+                agent = NativeAgent(out, deterministic=False, seed=7)
+                agent.step(self.view(rng, opp_char=hers))
+                presses = []
+                for k in range(40):
+                    b = [agent.step(v) for v in see(12, opp_act=hold, opp_frame=2)]
+                    presses.append(b[self.DELAY])
+                    then = escaped if escapes and presses[-1] == 0x20 else follow_b
+                    for v in see(12, opp_act=then) + see(12):
+                        agent.step(v)
+                agent.close()
+                self.assertTrue(set(presses) <= {0x20, 0x40})
+                self.assertGreater(presses[10:].count(0x20), 24)  # (her 10 or more B to none: 11 in 12 or more)
+
+    def test_what_isnt_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            for bad in (dict(), dict(recover=0), dict(nothing=1)):
+                with self.assertRaises(ValueError):
+                    export_agent(path, os.path.join(folder, 'x.efzagent'), check=False, react=bad)
+
+
 @unittest.skipIf(not DATA or not os.path.isdir(DATA or ''), 'no game data: set EFZ_DATA')
 class HandOver(unittest.TestCase):
     """EfzVecEnv.set_cpu: a side handed between the game's CPU and the step's actions in

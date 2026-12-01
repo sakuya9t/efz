@@ -236,6 +236,7 @@ def _bind(lib):
                                                       ctypes.c_int32, P, ctypes.c_uint8,
                                                       ctypes.c_int32, ctypes.POINTER(OkiPlan)]),
         'efz_env_agent_air_stats': (None, [P, P]),
+        'efz_env_agent_react_stats': (None, [P, P]),
         'efz_env_agent_rise_stats': (None, [P, P]),
         'efz_env_agent_press_stats': (None, [P, P]),
         'efz_env_agent_next_match': (None, [P]),
