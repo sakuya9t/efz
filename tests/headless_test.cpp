@@ -265,10 +265,11 @@ void TestApi()
     CHECK(sizeof(EfzBuffers) == 6 * sizeof(void*));
     CHECK(sizeof(EfzSoundEvent) == 60);
     CHECK(sizeof(EfzAgentInfo) == 11 * 4 + 3 * 64);
-    CHECK(sizeof(EfzPlan) == 16 + 3 * 64 * 4 + 168 * 4 + 8);
+    CHECK(sizeof(EfzPlan) == 16 + 3 * 64 * 4 + EFZ_ENV_OBS_DIM * 4 + 8);
     CHECK(efz_env_version() == EFZ_ENV_VERSION);
     int dim = efz_env_obs_dim();
-    CHECK(dim == 168);
+    CHECK(dim == EFZ_ENV_OBS_DIM);
+    CHECK(dim == 172); // 168, then each player's own gauge
     for (int i = 0; i < dim; i++) {
         const char* name = efz_env_obs_name(i);
         CHECK(name && *name);

@@ -9,7 +9,7 @@ agent can go to anyone who has the game.
 |---|---|
 | `python/efz_env/export.py`, `python/examples/export_agent.py` | A pack (or a model.zip and its config.json) written as one agent file (`.efzagent`), checked against what it came from |
 | `python/examples/unpack_agent.py` (`export.py`'s `unpack_agent`) | An agent file back as a model.zip, its config.json and its combo library: to train it further or work on it |
-| `port/agent/observe.cpp` | The agent's view of a fight, 168 numbers: the training library's observation, one file for both |
+| `port/agent/observe.cpp` | The agent's view of a fight, 172 numbers (168 until the characters' own gauges were in it: a file made on those plays on): the training library's observation, one file for both |
 | `port/agent/policy.cpp` | The agent file read (its modules checked), its networks run, and an agent playing a side as `play.py` plays it |
 | `port/agent/routes.cpp` | Its combos from a library's routes, planned on copies of the fight as `play.py --assist` plans them |
 | `port/agent/play.cpp`, `port/agents.h` | The game's side: character select, the fight, the NET PLAY row, what the screen shows |

@@ -91,6 +91,7 @@ struct Net {
     void Forward(const float* view, float* outputs) const;
 
     int width = 0;
+    int view = 0; // the view's numbers it was trained on (kObsDim, or kObsDimBefore)
     bool efzFeatures = false;
     bool tanh = false;
     // EfzFeatures
@@ -394,9 +395,11 @@ public:
     static bool Peek(const char* path, std::string* name, int* character, std::string* version,
                      std::string* error);
 
-    // The numbers the network takes: the player's view (kObsDim), then `history` steps
+    // The numbers the network takes: the player's view (kObsDim; kObsDimBefore for a
+    // file made before the characters' gauges were in it: View()), then `history` steps
     // of its own inputs (6 each), cut to this many.
     int Width() const { return width_; }
+    int View() const { return view_; }
     int Actions() const { return (int)table.size(); }
     // The log-probability of each action (Actions() of them) for a view of Width().
     void LogProbs(const float* view, float* out) const;
@@ -427,6 +430,7 @@ public:
 
 private:
     int width_ = 0;
+    int view_ = 0;
     Net net_;
 };
 

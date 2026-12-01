@@ -776,14 +776,16 @@ def torch_log_probs(policy, views):
 def sample_views(width, n=256, seed=0):
     """Views for checking an export: noise, with actions (0-599) and characters (0-24)
     where EfzFeatures embeds them and inputs as an input history has them."""
+    from .history import FEATURES
     from .policy import OBS_DIM, OPP_ACTION, OPP_CHAR, SELF_ACTION, SELF_CHAR
     rng = np.random.default_rng(seed)
     v = rng.normal(size=(n, width)).astype(np.float32)
     for col, top in ((SELF_ACTION, 600), (OPP_ACTION, 600), (SELF_CHAR, 25), (OPP_CHAR, 25)):
         if col < width:
             v[:, col] = rng.integers(0, top, n)
-    if width > OBS_DIM:
-        v[:, OBS_DIM:] = rng.integers(-1, 2, (n, width - OBS_DIM))
+    if width > OBS_DIM:  # (the view's numbers: all of them, or those before the gauges)
+        view = OBS_DIM + (width - OBS_DIM) % FEATURES
+        v[:, view:] = rng.integers(-1, 2, (n, width - view))
     return v
 
 
@@ -1634,7 +1636,7 @@ class NativeAgent:
         acts = np.ascontiguousarray(actions, np.int32)
         hist = np.ascontiguousarray(history, np.float32).reshape(-1)
         sh = np.ascontiguousarray(shares, np.float64)
-        views = None if seen is None else np.ascontiguousarray(seen, np.float32)
+        views = None if seen is None else self._views(seen)
         out = _native.OkiPlan()
         r = self._lib.efz_env_agent_oki_plan(self._h, env._h, int(index), int(side),
                                              acts.ctypes.data, len(acts), hist.ctypes.data,
@@ -1804,7 +1806,7 @@ class NativeAgent:
         agent's), 1 forgets everything, 2 ends a match against the same opponent. Returns
         (the 12 counts, the answers' shares for `prior`)."""
         c, s = np.zeros(12, np.float32), np.zeros(5, np.float64)
-        v = None if view is None else np.ascontiguousarray(view, np.float32)
+        v = None if view is None else self._views(view)
         self._lib.efz_env_agent_counts(self._h, None if v is None else v.ctypes.data,
                                        int(mode), float(prior), c.ctypes.data, s.ctypes.data)
         return c, s
@@ -1827,9 +1829,18 @@ class NativeAgent:
         kept, older (reset() on a detached agent starts it afresh)."""
         self._lib.efz_env_agent_next_match(self._h)
 
+    @staticmethod
+    def _views(views):
+        """Views as the library takes them (_native.OBS_DIM numbers each): those of a
+        record made before the characters' gauges were in the view (168) with none."""
+        v = np.ascontiguousarray(views, np.float32)
+        if v.shape[-1] < _native.OBS_DIM:
+            v = np.concatenate([v, np.zeros(v.shape[:-1] + (_native.OBS_DIM - v.shape[-1],), np.float32)], axis=-1)
+        return np.ascontiguousarray(v)
+
     def step(self, view, actionable=True):
         """The frame's control byte for the player's view (obs_dim numbers)."""
-        v = np.ascontiguousarray(view, np.float32)
+        v = self._views(view)
         return int(self._lib.efz_env_agent_step(self._h, v.ctypes.data, int(bool(actionable)),
                                             int(self.deterministic)))
 

@@ -46,7 +46,7 @@ import torch as th
 from gymnasium import spaces
 
 from efz_env import ActionTable
-from efz_env.history import action_labels, delayed, history_features
+from efz_env.history import FEATURES, action_labels, delayed, history_features
 from efz_env.policy import EfzPolicy, policy_kwargs
 
 from evaluate import COLUMNS, Events
@@ -234,6 +234,7 @@ def main():
         config = os.path.join(args.out, f'{args.name}.config.json')
     with open(config, 'w') as f:
         json.dump(dict(frame_skip=1, history=args.history, delay=args.delay, chars=[args.char, None],
+                       view=int(xt.shape[1] - FEATURES * args.history),
                        actions=[TABLE.describe(i) for i in range(len(TABLE))]), f, indent=1)
     print(f'done in {time.time() - t0:.0f}s')
 

@@ -37,7 +37,10 @@
 extern "C" {
 #endif
 
-#define EFZ_ENV_VERSION 10
+#define EFZ_ENV_VERSION 11
+/* The numbers of a player's view (efz_env_obs_dim): the 168 of the versions before 11,
+ * then each player's own gauge (2 each: port/agent/observe.h). */
+#define EFZ_ENV_OBS_DIM 172
 
 /* What a step does when a match ends (EfzEnvConfig.autoreset). */
 #define EFZ_AUTORESET_SAME_STEP 0 /* the next match starts in the same step: obs is its first
@@ -345,7 +348,7 @@ typedef struct EfzPlan {
     int32_t route[64];     /* a route (its index in the agent's), -2 the extra, -1 its own play */
     int32_t at[64];        /* the route's step it was joined at (0: from its start) */
     float dealt[64];       /* the most each dealt (HP) */
-    float expected[168];   /* the agent's view once it sees its hit, after `actions` */
+    float expected[EFZ_ENV_OBS_DIM];   /* the agent's view once it sees its hit, after `actions` */
     double ms;
 } EfzPlan;
 EFZ_ENV_API int32_t efz_env_agent_plan(EfzAgent* agent, EfzEnv* env, int32_t index,
@@ -388,7 +391,7 @@ typedef struct EfzOkiPlan {
     double ms;
     int32_t adv;           /* the pressure's: the frame advantage planned at */
     int32_t waited;        /* the pressure's: frames of guard before the follow-up */
-    float view[168];       /* the agent's view after `actions`, on the copy */
+    float view[EFZ_ENV_OBS_DIM];       /* the agent's view after `actions`, on the copy */
 } EfzOkiPlan;
 EFZ_ENV_API int32_t efz_env_agent_oki_plan(EfzAgent* agent, EfzEnv* env, int32_t index,
                                            int32_t side, const int32_t* actions, int32_t count,

@@ -157,13 +157,14 @@ std::string Unplayable(const std::string& list, std::map<std::string, int>* vers
 // "layers", tensors layer + ".K"), its output layer `outName`; it takes `width` numbers.
 bool ReadNet(Net* net, const Keys& keys, Tensors& tensors, const std::string& prefix,
              const std::string& tprefix, const std::string& layer, const std::string& outName,
-             int width, const std::string& whose, std::string* error)
+             int width, int view, const std::string& whose, std::string* error)
 {
     auto key = [&](const std::string& k) {
         auto it = keys.find(prefix + k);
         return it == keys.end() ? std::string() : it->second;
     };
     net->width = width;
+    net->view = view;
     std::string features = key("features"), activation = key("activation");
     net->efzFeatures = features == "efz";
     if (!net->efzFeatures && features != "flat") {
@@ -218,6 +219,12 @@ bool ReadNet(Net* net, const Keys& keys, Tensors& tensors, const std::string& pr
                 *error = whose + " features read past its view";
                 return false;
             }
+        }
+        // (a file of the view before the gauges: its input history is where the game
+        // keeps it, after the whole view)
+        for (int32_t& c : cont.i) {
+            if (c >= view)
+                c += kObsDim - view;
         }
         net->cont = std::move(cont.i);
         net->mean = std::move(mean.f);
@@ -446,9 +453,11 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
                  " numbers: more than its view and its history";
         return false;
     }
+    // (the view it was trained on: this game's, or the one before the gauges)
+    view_ = std::min(width_, width_ - history * kInputFeatures >= kObsDim ? kObsDim : kObsDimBefore);
 
     // policy:1
-    if (!ReadNet(&net_, keys, tensors, "", "", "pi", "action", width_, "the agent's", error))
+    if (!ReadNet(&net_, keys, tensors, "", "", "pi", "action", width_, view_, "the agent's", error))
         return false;
     if (net_.Outputs() != (int)table.size() || table.empty()) {
         *error = "the agent has " + std::to_string(net_.Outputs()) + " actions and " +
@@ -573,7 +582,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
     chooser = Chooser();
     if (hasChooser) {
         if (!ReadNet(&chooser.net, keys, tensors, "chooser_", "chooser.", "chooser.layer",
-                     "chooser.out", width_, "the chooser's", error))
+                     "chooser.out", width_, view_, "the chooser's", error))
             return false;
         if (chooser.net.Outputs() != routeCount + 1) {
             *error = "the agent's chooser is of " + std::to_string(chooser.net.Outputs() - 1) +
@@ -1062,7 +1071,8 @@ void Net::Forward(const float* view, float* outputs) const
         append(chr, index(selfChar, characters), charDim);
         append(chr, index(oppChar, characters), charDim);
     } else {
-        x.assign(view, view + width);
+        x.assign(view, view + this->view);
+        x.insert(x.end(), view + kObsDim, view + kObsDim + (width - this->view));
     }
     for (const Dense& d : layers) {
         y.resize(d.out);

@@ -119,7 +119,7 @@ def collect(args):
             self.frame = obs[:, FRAME].copy()
             on = np.flatnonzero((np.round(seen[:, COMBO_HITS] * 30) > 0) & live)
             if len(on) and not args.plans_only:
-                view = np.concatenate([seen[on], a.hist.features()[on]], 1)[:, :a.width]
+                view = model_input(seen[on], a.hist.features()[on], a.width)
                 route = np.array([self.routed.get(int(i)) is not None for i in on])
                 action = np.array([self.routed[int(i)] if r else a.last[i]
                                    for i, r in zip(on, route)], np.int16)

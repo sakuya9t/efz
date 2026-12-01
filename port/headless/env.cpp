@@ -1348,6 +1348,7 @@ void efz_env_sound_log(int32_t on)
 int32_t efz_env_sound_events(EfzEnv* env, int32_t index, EfzSoundEvent* out, int32_t max)
 {
     static_assert(sizeof(EfzSoundEvent) == sizeof(SoundEvent), "EfzSoundEvent");
+    static_assert(EFZ_ENV_OBS_DIM == kObsDim, "EFZ_ENV_OBS_DIM");
     if (!env || index < 0 || index >= env->n || !out || max <= 0)
         return 0;
     BindArena(nullptr);
@@ -1529,14 +1530,32 @@ int32_t efz_env_agent_modules(const EfzAgent* a, char* out, size_t size)
     return (int32_t)a->policy.modules.size();
 }
 
+namespace {
+
+// A network's input as the file has it (its view, then its input history), as the game's
+// player keeps it: the history after the game's whole view, which a file made before the
+// characters' gauges does not fill.
+void AsPlayed(const agent::Policy& policy, const float* row, std::vector<float>* in)
+{
+    int w = policy.Width(), view = policy.View();
+    in->assign((size_t)kObsDim + (size_t)(w - view), 0.0f);
+    std::copy(row, row + view, in->begin());
+    std::copy(row + view, row + w, in->begin() + kObsDim);
+}
+
+} // namespace
+
 void efz_env_agent_log_probs(const EfzAgent* a, const float* views, int32_t n, float* out)
 {
     if (!a || !views || !out)
         return;
     BindArena(nullptr);
     int w = a->policy.Width(), k = a->policy.Actions();
-    for (int32_t i = 0; i < n; i++)
-        a->policy.LogProbs(views + (size_t)i * w, out + (size_t)i * k);
+    std::vector<float> in;
+    for (int32_t i = 0; i < n; i++) {
+        AsPlayed(a->policy, views + (size_t)i * w, &in);
+        a->policy.LogProbs(in.data(), out + (size_t)i * k);
+    }
 }
 
 void efz_env_agent_reset(EfzAgent* a, uint64_t seed)
@@ -1949,8 +1968,9 @@ int32_t efz_env_agent_choose(const EfzAgent* a, const float* input, int32_t star
     if (!a || !input || a->policy.chooser.Empty())
         return -2;
     BindArena(nullptr);
-    std::vector<float> v;
-    int r = a->policy.Choose(input, starter, offset, &v);
+    std::vector<float> v, in;
+    AsPlayed(a->policy, input, &in);
+    int r = a->policy.Choose(in.data(), starter, offset, &v);
     if (values)
         memcpy(values, v.data(), v.size() * sizeof(float));
     return r;

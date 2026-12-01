@@ -25,6 +25,15 @@ from .actions import A, BACK, DOWN, FORWARD, UP
 FEATURES = 6  # per step: forward-back, up-down, A, B, C, D pressed
 
 
+def model_input(view, history, width):
+    """A model's input from the game's view (or views, a row each) and its input
+    history's features: the numbers of the view it was trained on (its `width` less the
+    history's: a model made before the characters' gauges were in the view has the first
+    168), then the history."""
+    view, history = np.asarray(view), np.asarray(history)
+    return np.concatenate([view[..., :max(0, width - history.shape[-1])], history], axis=-1)
+
+
 def input_features(controls, previous):
     """Control bytes, and the step's before -> (..., 6) float32."""
     c = np.asarray(controls, dtype=np.uint8)

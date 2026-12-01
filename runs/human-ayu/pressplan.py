@@ -65,7 +65,7 @@ sys.path.insert(0, HERE)
 
 from efz_env import modules
 from efz_env.actions import encode
-from efz_env.history import InputHistory, action_labels
+from efz_env.history import InputHistory, action_labels, model_input
 from efz_env.memory import K, Memory
 
 import okiplan
@@ -258,7 +258,7 @@ def live_plan(planner, state, side, hist, prev, seen, policy, shares, rest=(), n
         if k < len(rest):
             a = int(rest[k])
         else:
-            x = np.concatenate([seen[delay - k], h.features()[0].reshape(-1)])[:planner.width]
+            x = model_input(seen[delay - k], h.features()[0].reshape(-1), planner.width)
             a = int(np.asarray(policy(x[None])).reshape(-1)[0])
         actions.append(a)
         if step(a) is None:

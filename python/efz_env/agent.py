@@ -59,6 +59,9 @@ class Agent:
         self.history = int(history if history is not None else cfg.get('history', 0))
         self.delay = int(delay if delay is not None else cfg.get('delay', 0))
         self.width = self.model.observation_space.shape[0]
+        # The numbers of the game's view it was trained on: its settings' `view`, or the
+        # 168 of every model made before the characters' gauges were in the view.
+        self.base = int(cfg.get('view', 168))
         # memory: efz_env.memory.Memory's arguments, for a model trained with a match
         # memory (EfzSB3VecEnv's memory=): its features are the last of what it sees.
         self.memory_config = cfg.get('memory')
@@ -105,6 +108,8 @@ class Agent:
         self._next = (won, new_set)
 
     def view(self, obs):
+        if obs.shape[1] > self.base:  # (the gauges after its view: not its to see)
+            obs = obs[:, :self.base]
         if self.delay:
             if self.seen is None:
                 self.seen = Delay((len(obs),), self.delay, obs.shape[1])

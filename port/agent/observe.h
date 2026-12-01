@@ -1,4 +1,4 @@
-// What an agent sees of a fight: each player's view, 168 numbers, as the training
+// What an agent sees of a fight: each player's view, 172 numbers, as the training
 // library (port/headless/env.cpp, efz_env_obs_name) gives them and the game gives its
 // agents (port/agent/play.cpp). One file for both, so that an agent plays in the game on
 // the view it was trained on.
@@ -18,7 +18,14 @@ const int kGlobalFeatures = 8;
 const int kPlayerFeatures = 32;
 const int kObjects = 8; // per player: the active ones nearest the viewer
 const int kObjectFeatures = 6;
-const int kObsDim = kGlobalFeatures + 2 * kPlayerFeatures + 2 * kObjects * kObjectFeatures;
+// The view before the characters' own gauges were in it (168 numbers): what the agent
+// files made until round 37 were trained on. The gauges are after it, so its columns are
+// where they were; a file of that view plays on (policy.cpp reads its width).
+const int kObsDimBefore = kGlobalFeatures + 2 * kPlayerFeatures + 2 * kObjects * kObjectFeatures;
+// A character's own gauge as its HUD shows it, per player: what no other number has and
+// what changes its moves. Ikumi's: her stocks, and her powered mode's time left.
+const int kGaugeFeatures = 2;
+const int kObsDim = kObsDimBefore + 2 * kGaugeFeatures;
 const int kCharacters = 25;
 
 // Player `viewer`'s view of the fight (0 or 1), self first, into out[kObsDim]. `frame`:

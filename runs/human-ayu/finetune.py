@@ -65,6 +65,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 
 from efz_env import ActionTable
+from efz_env._native import OBS_DIM as VIEW  # (the numbers of the game's view)
 from efz_env.sb3 import EfzSB3VecEnv, frozen, held, mixture
 
 import evaluate as ev
@@ -936,7 +937,7 @@ def main():
     settings = ppo_settings(args)
     seeds = lambda k: k + 1000 * args.seed  # chunk k's environments' seed
     with open(os.path.join(args.out, 'config.json'), 'w') as f:
-        json.dump(dict(frame_skip=1, history=args.history, delay=args.delay,
+        json.dump(dict(frame_skip=1, history=args.history, delay=args.delay, view=VIEW,
                        delay_most=args.delay_most, chars=[args.char, None],
                        vs=[[os.path.relpath(p, REPO), c] for p, c in given['vs']], vs_share=args.vs_share,
                        vs_char_share=args.vs_char_share,

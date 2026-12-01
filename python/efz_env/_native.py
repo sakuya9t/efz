@@ -10,7 +10,8 @@ import glob
 import os
 import sys
 
-VERSION = 10
+VERSION = 11
+OBS_DIM = 172  # efz_env.h's EFZ_ENV_OBS_DIM: the numbers of a player's view
 
 # EfzEnvConfig.autoreset
 AUTORESET_SAME_STEP = 0
@@ -126,7 +127,7 @@ class Plan(ctypes.Structure):
         ('route', ctypes.c_int32 * 64),
         ('at', ctypes.c_int32 * 64),
         ('dealt', ctypes.c_float * 64),
-        ('expected', ctypes.c_float * 168),
+        ('expected', ctypes.c_float * OBS_DIM),
         ('ms', ctypes.c_double),
     ]
 
@@ -149,7 +150,7 @@ class OkiPlan(ctypes.Structure):
         ('ms', ctypes.c_double),
         ('adv', ctypes.c_int32),
         ('waited', ctypes.c_int32),
-        ('view', ctypes.c_float * 168),
+        ('view', ctypes.c_float * OBS_DIM),
     ]
 
 
