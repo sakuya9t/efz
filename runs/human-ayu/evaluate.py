@@ -1048,7 +1048,9 @@ def main():
                    help="with --p1-native: the work a combo's plan may take before it is due, "
                         "in frames on copies (one of its own play's counts OWN, 15), where an "
                         "evaluation otherwise works every plan to its end: the game on a "
-                        "machine with that much time (the user's, 16-19 November: 7700,27)")
+                        "machine with that much time (the user's, 16-19 November: 7700,27; "
+                        "28-29 November: 3500,27). The okizeme's plans are limited by the "
+                        "same measure, by the frames each has")
     p.add_argument('--p1-plan-drop', action='store_true',
                    help="with --p1-plan-budget: a plan not done when due is dropped whole "
                         "(the game before 19 November), not chosen from the options played")

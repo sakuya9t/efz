@@ -94,8 +94,36 @@ struct Mix {
     double bait = 0; // okiplan's bait: the HP a riser's reversal that came out is worth to
                      // the agent on the plays where neither hit first (the punish, which
                      // the copies do not play)
+    int meaty = 0;   // okiplan:4's oki_meaty: an option of the library whose first touch on a
+                     // guarding riser comes later than this many frames after its first free
+                     // one is played from that much further in, so that it touches then
+                     // (0: each entry as its player timed it; people's okizeme touches the
+                     // riser in its first three free frames a third of the time, and one
+                     // that comes later loses to a button)
+    double touch = 0; // okiplan:4's oki_touch: the HP an option is worth more against an
+                      // answer where it touched the riser's guard and neither was hit by
+                      // the window's end: the turn kept (a guarded okizeme and a wait both
+                      // take and lose nothing; the agent's own pressure nets about 130 HP
+                      // each time it begins against the tester)
+    int walk = 0;     // okiplan:4's oki_walk: further than this many pixels from the opponent
+                      // at the knockdown, the agent walks in during the frames the planner
+                      // works (think) instead of holding a guard there, until it is that
+                      // near (0: the guard; half its knockdowns against the tester began
+                      // over 100 pixels away and one in three of those was touched)
+    bool lead = false; // okiplan:4's oki_lead: those frames are instead the inputs of the
+                      // library's entry whose player was nearest to where the agent is, that
+                      // long before the rising (people fly in from the knockdown's first
+                      // frame; the walk or the guard where no entry is near)
+    bool ready = false; // okiplan:4's oki_ready: a knockdown that comes `delay` frames or more
+                      // after the hit of its own that made it (it has seen that hit and
+                      // watched the fall) is planned for from its first frame, without the
+                      // `delay` frames of its own play before (people are on their way
+                      // by then: half are moving 21 frames into a knockdown, the agent 30).
+                      // The plan is then due after the `think` frames alone; one not done
+                      // is chosen from the options played by then (Settle)
     std::string source;
     enum { kActs = 0x400, kCharacters = 64 };
+    enum { kWalkPace = 3 }; // pixels a frame a walk covers, about (Ayu's)
     bool Empty() const { return entries.empty(); }
     bool Invincible(int character, int action) const
     {
@@ -209,6 +237,7 @@ public:
     enum { kPressLook = 80, kFreeLong = 30 };         // pressplan.LOOK; its free_for limit
     // airplan.LOOK, SURE_SPAN, SURE_MIN_LEAD
     enum { kThrowLook = 60, kThrowSpan = 24, kThrowMinLead = 3 };
+    enum { kAlignLook = 16 }; // frames past the rising an option's first touch is looked for
 
     MixPlanner(const Policy* policy, World* world, uint64_t seed);
 
@@ -218,8 +247,13 @@ public:
     // input history after them and its last control byte; seen: its views as it will have
     // them then, (delay + 1) newest first, or nullptr: those of the frames `actions` are
     // played on (delay of them); shares: of the answers (Counts::Belief).
+    // think: that many frames more before the plan is played, the planner's own to fill
+    // (`prelude`, chosen here at once: the Player plays them after `actions`): a
+    // crouching guard, or by oki_walk and oki_lead the way in.
     void Begin(int side, const std::vector<int>& actions, const float* history, uint8_t prev,
-               bool deterministic, const double shares[kAnswers], const float* seen = nullptr);
+               bool deterministic, const double shares[kAnswers], const float* seen = nullptr,
+               int think = 0);
+    std::vector<int> prelude; // the okizeme's: its inputs for the `think` frames
     // The planned pressure (pressplan.live_plan), on the frame a move of the agent's
     // touches the opponent's guard: actions, its inputs for the `delay` frames until it
     // sees the guard, the opponent holding `hold` (a control byte, forward/back relative:
@@ -250,6 +284,23 @@ public:
     bool Busy() const { return phase_ != kIdle && phase_ != kDone; }
     bool Done() const { return phase_ == kDone; }
     void Cancel();
+    // The okizeme's plan is due and not done (okiplan:4's settings on: a plan from the
+    // knockdown's first frames has less time): the draw is among the options played
+    // against every answer so far, the library's first; true: done, `partial` set. False:
+    // not one of them yet, or not such a plan (it is dropped).
+    bool Settle();
+    bool partial = false;       // drawn from some of the options only (Settle)
+    // For an evaluation, which otherwise works every plan to its end: the work an
+    // okizeme's plan may take a frame it has before it is due (its `actions` and `think`
+    // frames), in frames on copies, one in which the network decides counted `own` (the
+    // routes' Planner::SetBudget's unit: a routes' plan has `delay` frames, so cost /
+    // delay a frame). 0: no limit. Once spent, Work does nothing more.
+    void SetBudget(double perFrame, int own = 15)
+    {
+        perFrame_ = perFrame;
+        ownCost_ = own > 0 ? own : 15;
+    }
+    long cost = 0;              // the work it took (SetBudget's unit)
 
     // A plan done:
     Outcome outcome = kNone;
@@ -266,6 +317,7 @@ public:
     std::vector<double> expected, mix; // an option each
     int chosen = -1;            // the option drawn
     std::vector<int> option;    // its actions, from the plan's start (empty: its own play)
+    int aligned = 0;            // the options played from further in to touch as it rises
     float view[kObsDim];        // the agent's view at the plan's start, on the copy
     double ms = 0;
     long frames = 0;
@@ -275,12 +327,13 @@ public:
                                        int rounds = 2000);
 
 private:
-    enum Phase { kIdle, kPrelude, kPlays, kThrows, kDone };
+    enum Phase { kIdle, kPrelude, kAligns, kPlays, kThrows, kDone };
     struct Play {
         int option = 0, answer = 0;
         bool started = false;
         int t = 0, first = 0;
         bool moved = false;       // the opponent started a move of its own (its reversal)
+        bool touched = false;     // the agent's move met the riser's guard
         std::vector<uint8_t> air; // the agent in the air or not, a frame each (sight)
         bool stun[2] = {false, false}, thrown[2] = {false, false};
         int hp[2] = {0, 0};
@@ -294,6 +347,8 @@ private:
     bool ThrowPrelude();
     bool ThrowRun();
     void Candidates(const float* now);
+    void Think(int think);
+    bool Align();
     void PressCandidates(const float* now);
     void Plays();
     bool Run(Play& p, Clock::time_point deadline);
@@ -313,6 +368,13 @@ private:
     double shares_[kAnswers];
     Snapshot start_, from_, real_;
     std::vector<std::vector<int>> options_; // each option's actions
+    std::vector<int> from_at_;              // a library option's first step in its entry
+    size_t alignAt_ = 0;                    // the next option to align
+    int meaty_ = 0;                         // Mix::meaty
+    double perFrame_ = 0;                   // SetBudget's
+    int ownCost_ = 15;
+    long budget_ = 0;                       // the plan's: perFrame_ times its frames until due
+    double touch_ = 0;                      // Mix::touch
     std::vector<uint8_t> schedule_;         // the riser's reversal, a control byte a frame
     std::vector<Play> plays_;
     bool counted_[kAnswers]; // the answers played: those with a share of skip or more

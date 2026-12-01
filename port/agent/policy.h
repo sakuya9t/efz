@@ -385,6 +385,7 @@ struct RouteStats {
 struct OkiStats {
     int asked = 0, plans = 0, played = 0;
     int late = 0, elsewhere = 0, nothing = 0, apart = 0;
+    int settled = 0; // the okizeme's: plans not done when due, chosen from the options played
     std::vector<int> drawn;
     double planMs = 0, planMsMost = 0, waitedMs = 0, waitedMsMost = 0;
     long frames = 0;

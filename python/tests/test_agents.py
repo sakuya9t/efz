@@ -1046,6 +1046,54 @@ class OkizemeAsOkiplan(unittest.TestCase):
             native.close()
             env.close()
 
+    def test_played_in_a_match_from_the_knockdowns_first_frames(self):
+        """okiplan:4's settings (the options re-timed to touch as the riser gets up, a
+        guarded touch's worth, the frames the planner works in played as the library's
+        nearest entry or a walk in): the plans are made from where the game is once those
+        frames were played, as the plain planner's are (none elsewhere: what the planner
+        played on its copy before the plan is what the player then pressed)."""
+        from efz_env import ActionTable, EfzVecEnv
+        table = ActionTable()
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            lib = self.library(False, np.random.default_rng(2)) + \
+                self.library(True, np.random.default_rng(3))
+            export_agent(path, out, check=False,
+                         okiplan=dict(library=lib, answers=self.answers, per_plan=3, window=20,
+                                      tolerance=400, think=4, skip=0.05, meaty=1, touch=150.0,
+                                      walk=70, lead=1, ready=1))
+            native = NativeAgent(out, seed=5)
+            self.assertIn('okiplan:4', native.modules)
+            env = EfzVecEnv(DATA, 1, frame_skip=1, rounds_to_win=2, max_frames=0, seed=3,
+                            autoreset='disabled')
+            rng = np.random.default_rng(0)
+            a = np.zeros((1, 2), np.uint8)
+            total = {}
+            for match in range(6):
+                env.set_matches(chars=('ayu', 'mai'))
+                obs = env.reset()
+                native.attach(env, 0, 0, seed=match) if match == 0 else native.reset(match)
+                for _ in range(20000):
+                    live = obs[0, 0, 2] == 0 and obs[0, 0, 3] == 0
+                    a[0, 0] = native.step(obs[0, 0], live)
+                    a[0, 1] = table.table[rng.integers(9)]  # (it only moves)
+                    obs, _, term, trunc, _ = env.step(a)
+                    if term[0] or trunc[0]:
+                        break
+                for k, v in native.stats().items():
+                    total[k] = total.get(k, 0) + v
+                if total['oki_plans'] >= 3:
+                    break
+            self.assertGreaterEqual(total['oki_plans'], 1, total)
+            self.assertEqual(total['oki_elsewhere'], 0, total)
+            self.assertEqual(total['oki_late'], 0, total)
+            self.assertEqual(total['oki_asked'], total['oki_plans'] + total['oki_nothing'] +
+                             total['oki_apart'], total)
+            native.attach(None)
+            native.close()
+            env.close()
+
     def test_settings_on_a_carried_okizeme(self):
         # The planner's settings alone, for the planned okizeme another file carries: the
         # library as it is, the keys set (and the module's version by what the file uses).

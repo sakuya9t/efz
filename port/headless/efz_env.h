@@ -484,7 +484,11 @@ EFZ_ENV_API void efz_env_agent_stats(const EfzAgent* agent, int32_t* stats);
  * November). The user's machine in the sessions of 16-19 November: about 7,700 (26% of
  * the plans late at own 27). efz_env_agent_stats's last two (of 24) count them: the
  * plans dropped as late, and those settled. For an agent with routes, attached or not
- * (efz_env_agent_plan's one plan takes it too). -1 without routes. */
+ * (efz_env_agent_plan's one plan takes it too). -1 without routes. An attached agent's
+ * okizeme plans are limited the same way, to cost / delay a frame each has before it is
+ * due (a routes' plan has `delay` frames; the tester's machine on 28-29 November: about
+ * 3,500, three routes' plans in four not done); one not done is dropped as late, or with
+ * okiplan:4's settings drawn from the options played by then. */
 EFZ_ENV_API int32_t efz_env_agent_plan_budget(EfzAgent* agent, int32_t cost, int32_t settle,
                                               int32_t own);
 /* The agent's counts of its opponent (port/agent/mix.h's Counts, efz_env.memory's): mode 0

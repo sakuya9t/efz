@@ -494,13 +494,14 @@ void LogOkizeme(const char* who, const Side& s)
     std::string drawn = Drawn(o, lib.kinds);
     double shares[agent::kAnswers];
     s.player->Seen().Belief(lib.prior, shares, lib.sight > 0);
-    LogInfo("agent", "%s's okizeme: %d knockdowns planned for: %d plans made, %d played (%s); "
+    LogInfo("agent", "%s's okizeme: %d knockdowns planned for: %d plans made (%d of them not done "
+                     "when due and drawn from the options played by then), %d played (%s); "
                      "%d dropped (late %d, the game elsewhere %d, the opponent up too soon %d, "
                      "the fight over %d); planning %.1f ms a plan (at most %.1f), %ld frames on "
                      "copies a plan, the game waited %.2f ms a plan (at most %.1f); it expects "
                      "of this opponent's wake-ups: a crouching guard %.0f%%, a standing one "
                      "%.0f%%, a reversal %.0f%%, a jump %.0f%%, a button %.0f%%",
-            who, o.asked, o.plans, o.played, drawn.c_str(),
+            who, o.asked, o.plans, o.settled, o.played, drawn.c_str(),
             o.late + o.elsewhere + o.nothing + o.apart, o.late, o.elsewhere, o.nothing, o.apart,
             o.planMs / std::max(1, o.asked - o.late), o.planMsMost,
             o.frames / std::max(1, o.asked - o.late), o.waitedMs / o.asked, o.waitedMsMost,
