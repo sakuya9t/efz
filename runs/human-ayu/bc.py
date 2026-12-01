@@ -123,9 +123,19 @@ def load(args):
         else:
             w = np.ones(len(y), np.float32)
         parts[split].append((np.concatenate([seen, hist], 1), y.astype(np.int16), g, w))
+    # (each split's arrays made once and filled, the matches' own let go of as they are
+    # copied: a concatenation holds everything twice, 18 GB of 4,500 matches)
     out = {}
     for split, items in parts.items():
-        out[split] = tuple(np.concatenate([it[k] for it in items]) for k in range(4))
+        total = sum(len(it[1]) for it in items)
+        arrays = tuple(np.empty((total,) + it.shape[1:], it.dtype) for it in items[0])
+        at = 0
+        while items:
+            it = items.pop(0)
+            for k in range(4):
+                arrays[k][at:at + len(it[1])] = it[k]
+            at += len(it[1])
+        out[split] = arrays
     return out, len(rows), people.report()
 
 
@@ -182,9 +192,23 @@ def main():
     history = []
     best, best_state = float('inf'), None
     rng = np.random.default_rng(2)
+    # Kept after every epoch (on a shared machine a run of an hour is not always let
+    # finish): the same command again goes on from the last epoch that ended.
+    partial = os.path.join(args.out, f'{args.name}.partial.pt')
+    done = 0
+    if os.path.exists(partial):
+        saved = th.load(partial, map_location='cpu', weights_only=False)
+        if saved['rows'] == len(yt) and saved['epochs'] == args.epochs:
+            policy.load_state_dict(saved['policy'])
+            opt.load_state_dict(saved['opt'])
+            sched.load_state_dict(saved['sched'])
+            history, best, best_state, done = saved['history'], saved['best'], saved['best_state'], saved['done']
+            print(f'continuing after epoch {done - 1} ({partial})', flush=True)
     for epoch in range(args.epochs):
         policy.set_training_mode(True)
         perm = rng.permutation(len(yt))
+        if epoch < done:
+            continue
         start, seen, loss_pi, loss_vf = time.time(), 0, 0.0, 0.0
         for k in range(steps_per_epoch):
             idx = np.sort(perm[k * args.batch:(k + 1) * args.batch])
@@ -215,6 +239,10 @@ def main():
         if ev['nll'] < best:
             best = ev['nll']
             best_state = {k: v.detach().clone() for k, v in policy.state_dict().items()}
+        th.save(dict(policy=policy.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(),
+                     history=history, best=best, best_state=best_state, done=epoch + 1,
+                     rows=len(yt), epochs=args.epochs), partial + '.tmp')
+        os.replace(partial + '.tmp', partial)
     policy.load_state_dict(best_state)
     print(f'kept the epoch with held-out nll {best:.4f}', flush=True)
 
