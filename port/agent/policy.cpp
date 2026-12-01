@@ -448,11 +448,6 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
     const std::string& hex = keys["table"];
     for (size_t i = 0; i + 1 < hex.size(); i += 2)
         table.push_back((uint8_t)strtoul(hex.substr(i, 2).c_str(), nullptr, 16));
-    if (width_ <= 0 || width_ > kObsDim + history * kInputFeatures) {
-        *error = "the agent's network takes " + std::to_string(width_) +
-                 " numbers: more than its view and its history";
-        return false;
-    }
     // The view it was trained on (policy:2's key `view`): this game's, or with no key
     // the one before the characters' gauges. (Not read off the width: a network may take
     // fewer of its input history's numbers than it keeps.)
@@ -461,6 +456,15 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
         *error = "the agent's view has " + std::to_string(view_) + " numbers: this game's has " +
                  std::to_string(kObsDim) + " (or " + std::to_string(kObsDimBefore) +
                  ", a file made before the characters' gauges)";
+        return false;
+    }
+    if (keys.count("view") && versions["policy"] < 2) {
+        *error = "the agent file names its view and is not policy:2";
+        return false;
+    }
+    if (width_ <= 0 || (long long)width_ > (long long)view_ + (long long)history * kInputFeatures) {
+        *error = "the agent's network takes " + std::to_string(width_) +
+                 " numbers: more than its view and its history";
         return false;
     }
     view_ = std::min(view_, width_);

@@ -78,6 +78,7 @@ class Export(unittest.TestCase):
         one made on the 168 has neither, and its input history is where the game keeps
         it, after the whole view: the same inputs for a view whatever the gauges are."""
         from efz_env import _native
+        from efz_env.agent import load_config
         from efz_env.history import VIEW, VIEW_BEFORE, as_model, model_input, view_of
         self.assertEqual((_native.OBS_DIM, VIEW, VIEW_BEFORE), (172, 172, 168))
         self.assertEqual([view_of(w) for w in (168, 172, 168 + 96, 172 + 96, 100)], [168, 172, 168, 172, 168])
@@ -88,6 +89,11 @@ class Export(unittest.TestCase):
         row = np.concatenate([v, h])[None]
         np.testing.assert_array_equal(as_model(row, 168 + 12)[0], np.concatenate([v[:168], h]))
         np.testing.assert_array_equal(as_model(row, 172 + 12)[0], row[0])
+        # (a row that is the model's already is left: a planner that has put its row
+        # together and calls a frozen opponent's predictor with it)
+        for width in (168, 168 + 12, 172 + 12):
+            np.testing.assert_array_equal(as_model(as_model(row, width), width), as_model(row, width))
+        np.testing.assert_array_equal(as_model(model_input(v, np.zeros(96), 168 + 96)[None], 168 + 96)[0, :168], v[:168])
         for efz in (True, False):
             with tempfile.TemporaryDirectory() as folder:
                 path, model = make_model(folder, efz=efz, view=VIEW)
@@ -95,6 +101,11 @@ class Export(unittest.TestCase):
                 self.assertLess(export_agent(path, out)['policy'], 1e-4)
                 keys = read_header(out)[1]
                 self.assertEqual((int(keys['view']), keys['modules']), (172, 'policy:2'))
+                self.assertEqual(load_config(out)['view'], 172)  # (unpacked: its view with it)
+                rewrite(out, keys={'modules': 'policy:1'})  # its view named, and not policy:2
+                with self.assertRaisesRegex(RuntimeError, 'policy:2'):
+                    NativeAgent(out)
+                rewrite(out, keys={'modules': 'policy:2'})
                 agent = NativeAgent(out)
                 self.assertEqual(agent.width, 172 + 12)
                 # The gauges are its to see: two views that differ in them alone.

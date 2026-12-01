@@ -47,12 +47,15 @@ def model_input(view, history, width, base=None):
 
 
 def as_model(obs, width, base=None):
-    """Rows of an environment's observation (the game's view, then what was appended:
-    the input history...) as a model of `width` numbers takes them: without the part of
-    the view after the one it was made on."""
+    """Rows of an environment's observation (the game's view, then whole steps of input
+    history) as a model of `width` numbers takes them: without the part of the view after
+    the one it was made on. Rows that are a model's already (model_input's: the view it
+    was made on, then whole steps of history) are left as they are, so a caller that has
+    put them together and one that has the environment's can share a predictor."""
     obs = np.asarray(obs)
     base = view_of(width) if base is None else base
-    if base < VIEW and obs.shape[-1] > VIEW_BEFORE:
+    rest = obs.shape[-1] - VIEW
+    if base < VIEW and rest >= 0 and rest % FEATURES == 0:  # (the environment's)
         obs = np.concatenate([obs[..., :base], obs[..., VIEW:]], axis=-1)
     return obs[..., :width]
 

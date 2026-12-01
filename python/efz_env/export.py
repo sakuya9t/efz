@@ -1506,6 +1506,7 @@ def unpack_agent(path, out_dir, check=True):
     cfg = json.loads(keys['train.config']) if 'train.config' in keys else {}
     for k in ('frame_skip', 'history', 'delay'):
         cfg[k] = int(keys[k])
+    cfg['view'] = int(keys.get('view', VIEW_BEFORE))  # (the game's view it was made on)
     if 'chars' not in cfg:
         from .vec import character_names
         c, names = int(keys.get('character', -1)), character_names()

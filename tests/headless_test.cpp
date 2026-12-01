@@ -313,8 +313,10 @@ struct Tiny {
 
 std::vector<unsigned char> TinyFile(const Tiny& t)
 {
-    using efz::agent::kObsDim;
-    int width = kObsDim + 6 * t.history;
+    // (format 2's are made on the game's view and say so; format 1's on the view before
+    // the characters' gauges, as every file of that format was)
+    int view = t.format >= 2 ? efz::agent::kObsDim : efz::agent::kObsDimBefore;
+    int width = view + 6 * t.history;
     uint32_t actions = (uint32_t)t.table.size();
     std::string table;
     for (uint8_t c : t.table) {
@@ -325,7 +327,7 @@ std::vector<unsigned char> TinyFile(const Tiny& t)
     std::string text = "name=tiny\ncharacter=1\nframe_skip=" + std::to_string(t.frameSkip) +
                        "\nhistory=" + std::to_string(t.history) + "\ndelay=" +
                        std::to_string(t.delay) + "\nwidth=" + std::to_string(width) +
-                       "\nview=" + std::to_string(kObsDim) + // (the game's view: policy:2's key)
+                       (t.format >= 2 ? "\nview=" + std::to_string(view) : std::string()) +
                        "\nactions=" + std::to_string(actions) + "\ntable=" + table +
                        "\nfeatures=flat\nactivation=relu\nlayers=0\n";
     if (!t.routes.empty())
@@ -338,7 +340,7 @@ std::vector<unsigned char> TinyFile(const Tiny& t)
     if (t.format >= 2) {
         std::string modules = t.modules;
         if (modules.empty())
-            modules = std::string("policy:1") + (t.routes.empty() ? "" : ",routes:1") +
+            modules = std::string("policy:2") + (t.routes.empty() ? "" : ",routes:1") +
                       (t.chooser.empty() ? "" : ",chooser:1");
         if (modules != "none")
             text += "modules=" + modules + "\n";
@@ -375,7 +377,7 @@ std::vector<unsigned char> TinyFile(const Tiny& t)
     std::vector<float> w(actions * width, 0.0f);
     w[5] = 2.0f;
     if (t.history)
-        w[width + kObsDim] = 3.0f;
+        w[width + view] = 3.0f;
     tensor("action.weight", {actions, (uint32_t)width}, w);
     std::vector<float> bias = t.bias;
     bias.resize(actions, -100.0f);
@@ -698,7 +700,7 @@ void TestReplan()
         efz::agent::Policy p;
         std::vector<unsigned char> file = TinyFile(t);
         CHECK(p.Parse(file.data(), file.size(), &error) && !p.chooser.Empty());
-        CHECK(p.modules == "policy:1,routes:1,chooser:1");
+        CHECK(p.modules == "policy:2,routes:1,chooser:1");
         std::vector<float> values;
         std::vector<float> in(p.Width(), 0.0f);
         CHECK(p.Choose(in.data(), 5, 2, &values) == 0 && values.size() == 3 && values[0] == 50000);
@@ -747,15 +749,15 @@ void TestFormat()
         return no && e.find(why) != std::string::npos;
     };
     Tiny x = t;
-    x.modules = "policy:1,routes:1,chooser:1,oki:1";
+    x.modules = "policy:2,routes:1,chooser:1,oki:1";
     CHECK(refused(x, "oki:1"));
-    x.modules = "policy:1,routes:2,chooser:1";
+    x.modules = "policy:2,routes:2,chooser:1";
     CHECK(refused(x, "route contexts"));
-    x.modules = "policy:1,routes:3,chooser:1";
+    x.modules = "policy:2,routes:3,chooser:1";
     CHECK(refused(x, "routes:3"));
     x.modules = "none";
     CHECK(refused(x, "modules"));
-    x.modules = "policy:1,chooser:1"; // its routes not listed
+    x.modules = "policy:2,chooser:1"; // its routes not listed
     CHECK(refused(x, "modules"));
     x = t;
     x.format = 3;
@@ -777,8 +779,11 @@ void TestAgent()
     efz::agent::Policy p;
     std::vector<unsigned char> file = TinyAgent(1, 1, 0);
     CHECK(p.Parse(file.data(), file.size(), &error));
-    CHECK(p.Width() == kObsDim + 6 && p.Actions() == 2 && p.character == 1 && p.name == "tiny");
-    std::vector<float> view(p.Width(), 0.0f), out(2);
+    // (a format 1 file: made on the view before the characters' gauges, its input history
+    // kept after the game's whole view)
+    CHECK(p.Width() == efz::agent::kObsDimBefore + 6 && p.View() == efz::agent::kObsDimBefore &&
+          p.Actions() == 2 && p.character == 1 && p.name == "tiny");
+    std::vector<float> view(kObsDim + 6, 0.0f), out(2);
     view[5] = 1.0f;
     p.LogProbs(view.data(), out.data());
     double l0 = 2.5, l1 = 0.0, norm = log(exp(l0) + exp(l1));
