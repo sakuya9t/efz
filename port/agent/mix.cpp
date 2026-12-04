@@ -21,7 +21,7 @@ namespace agent {
 namespace {
 
 // The view's columns (efz_env_obs_name).
-const int kIntro = 2, kRoundOver = 3, kDx = 4, kOppX = 45;
+const int kIntro = 2, kRoundOver = 3, kDx = 4, kSelfX = 13, kOppX = 45;
 const int kOwnGauge = 9, kOwnRf = 10, kOwnBlue = 11;
 const int kSelfAct = 18, kSelfFrame = 19, kSelfStun = 20, kSelfInv = 25, kSelfChar = 34, kSelfAir = 39;
 const int kOppAct = 50, kOppFrame = 51, kOppStun = 52, kOppInv = 57, kOppChar = 66, kOppAir = 71;
@@ -31,6 +31,10 @@ const int kInputFeatures = 6;
 const uint8_t kBack = 0x02;        // 4
 const uint8_t kCrouchGuard = 0x06; // 1
 const uint8_t kUpBack = 0x0a;      // 7
+const uint8_t kUpForward = 0x09;   // 9
+const uint8_t kForward = 0x01;     // 6
+const uint8_t kNeutral = 0x00;     // 5
+const int kOutAgain = 14;          // okiplan.OUT_AGAIN: the second jump's step
 const uint8_t kDown = 0x04;        // 2
 const uint8_t kDownA = 0x14;       // 2 + A
 
@@ -272,9 +276,30 @@ void MixPlanner::Finish(Outcome why)
     plays_.clear();
 }
 
+bool MixPlanner::Settle()
+{
+    const Mix& lib = policy_->mix;
+    if (phase_ != kPlays || press_ || throw_ || !(lib.ready || lib.meaty > 0 || lib.lead))
+        return false;
+    int answers = 0;
+    for (int r = 0; r < kAnswers; r++)
+        answers += counted_[r];
+    const size_t done = answers > 0 ? current_ / (size_t)answers : 0; // options played whole
+    if (done == 0 || done >= options_.size())
+        return false;
+    options_.resize(done);
+    kinds.resize(done);
+    if (entries.size() > done)
+        entries.resize(done);
+    plays_.resize(done * (size_t)answers);
+    partial = true;
+    Choose();
+    return true;
+}
+
 void MixPlanner::Begin(int side, const std::vector<int>& actions, const float* history,
                        uint8_t prev, bool deterministic, const double shares[kAnswers],
-                       const float* seen)
+                       const float* seen, int think)
 {
     Cancel();
     const Mix& lib = policy_->mix;
@@ -289,6 +314,12 @@ void MixPlanner::Begin(int side, const std::vector<int>& actions, const float* h
     hurtWorth_ = lib.hurtWorth;
     sight_ = lib.sight;
     bait_ = lib.bait;
+    out_ = lib.out;
+    meaty_ = lib.meaty;
+    touch_ = lib.touch;
+    aligned = 0;
+    partial = false;
+    from_at_.clear();
     side_ = side;
     actions_ = actions;
     history_.assign(history, history + (size_t)policy_->history * kInputFeatures);
@@ -311,8 +342,100 @@ void MixPlanner::Begin(int side, const std::vector<int>& actions, const float* h
     option.clear();
     ms = 0;
     frames = 0;
+    cost = 0;
+    budget_ = perFrame_ > 0 ? (long)(perFrame_ * (double)(actions.size() + (size_t)std::max(0, think))) : 0;
     world_->Now(&start_);
+    prelude.clear();
+    if (think > 0)
+        Think(think);
     phase_ = kPrelude;
+}
+
+// The frames the planner works in, before the plan is played: a crouching guard; with
+// oki_lead the inputs of the library's entry whose player was nearest to where the agent
+// will be after `actions`, as long before the rising (its move's input not begun by their
+// end, so that the entry is still one of the plan's options after them); else with
+// oki_walk a walk in from further than that. Looked up on a copy, at once: the Player
+// plays them from the next frame on.
+void MixPlanner::Think(int think)
+{
+    const Mix& lib = policy_->mix;
+    prelude.assign((size_t)think, guard_);
+    if (lib.lead || lib.walk > 0) {
+        world_->Enter();
+        world_->Save(&real_);
+        bool alive = world_->Load(start_);
+        for (size_t k = 0; alive && k < actions_.size(); k++) {
+            uint8_t input[2];
+            input[side_] = ToScreen(policy_->table[actions_[k]], world_->Facing(side_));
+            input[1 - side_] = ToScreen(kBack, world_->Facing(1 - side_));
+            alive = world_->Step(input) && !world_->Over();
+            frames++;
+            cost++;
+        }
+        if (alive) {
+            float at[kObsDim], now[kObsDim];
+            world_->View(side_, at);
+            const double distance = fabs((double)at[kDx]) * 640;
+            const bool air = at[kSelfAir] > 0;
+            bool found = false;
+            if (lib.lead) {
+                int rise = -1; // frames from here until the opponent is up
+                for (int t = 0; t < kLook; t++) {
+                    world_->View(side_, now);
+                    if (now[kRoundOver] != 0)
+                        break;
+                    if (!Down(Rint(now[kOppAct]))) {
+                        rise = t;
+                        break;
+                    }
+                    uint8_t input[2];
+                    input[side_] = ToScreen(kCrouchGuard, world_->Facing(side_));
+                    input[1 - side_] = ToScreen(kCrouchGuard, world_->Facing(1 - side_));
+                    if (!world_->Step(input))
+                        break;
+                    frames++;
+                    cost++;
+                }
+                const int victim = Rint(at[kOppChar]);
+                const bool corner = fabs((double)at[kOppX]) > 0.8;
+                double best = 0;
+                int pick = -1, from = 0;
+                for (size_t k = 0; rise >= think + kMinLead && k < lib.entries.size(); k++) {
+                    const Mix::Entry& e = lib.entries[k];
+                    int j0 = e.rise - rise;
+                    if (j0 < 0 || j0 + think > e.moveAt - kMotion || j0 + think >= (int)e.size)
+                        continue;
+                    double off = fabs((double)lib.dist[e.begin + j0] - distance);
+                    if (off > lib.tolerance || (lib.air[e.begin + j0] != 0) != air)
+                        continue;
+                    off += 6.0 * (e.victim != victim) + 10.0 * (e.corner != corner);
+                    if (pick < 0 || off < best) {
+                        best = off;
+                        pick = (int)k;
+                        from = j0;
+                    }
+                }
+                if (pick >= 0) {
+                    const Mix::Entry& e = lib.entries[pick];
+                    prelude.assign(lib.actions.begin() + e.begin + from,
+                                   lib.actions.begin() + e.begin + from + think);
+                    found = true;
+                }
+            }
+            if (!found && lib.walk > 0 && !air && forward_ >= 0) {
+                int steps = (int)ceil((distance - lib.walk) / Mix::kWalkPace);
+                for (int k = 0; k < think && k < steps; k++)
+                    prelude[(size_t)k] = forward_;
+            }
+        }
+        world_->Load(real_);
+        world_->Leave();
+    }
+    for (int a : prelude) { // its inputs go on with them
+        actions_.push_back(a);
+        Push(history_, prev_, policy_->table[a]);
+    }
 }
 
 // okiplan.Entries.pick.
@@ -368,6 +491,7 @@ void MixPlanner::Candidates(const float* now)
                 const Mix::Entry& e = lib.entries[k];
                 entries.push_back(k);
                 kinds.push_back(e.kind);
+                from_at_.push_back(from[k]);
                 options_.push_back(std::vector<int>(lib.actions.begin() + e.begin + from[k],
                                                     lib.actions.begin() + e.begin + e.size));
             }
@@ -401,6 +525,7 @@ bool MixPlanner::Prelude()
         if (!world_->Step(input) || world_->Over())
             return false;
         frames++;
+        cost++;
         if (!seenGiven_) {
             world_->View(side_, now);
             std::copy_backward(seen_.begin(), seen_.end() - kObsDim, seen_.end());
@@ -433,12 +558,15 @@ bool MixPlanner::Prelude()
         if (!world_->Step(input))
             break;
         frames++;
+        cost++;
     }
     if (lead < kMinLead) {
         Finish(kNothing);
         return true;
     }
     Candidates(view);
+    // A riser with its back to a wall, the agent on the open side: its jump is the way out.
+    cornered_ = fabs((double)view[kOppX]) > 0.8 && fabs((double)view[kSelfX]) < fabs((double)view[kOppX]);
     // The riser's reversal: its first wake move its gauges allow.
     schedule_.clear();
     int victim = Rint(view[kOppChar]);
@@ -453,7 +581,77 @@ bool MixPlanner::Prelude()
         schedule_.insert(schedule_.end(), m.bytes.begin(), m.bytes.end());
         break;
     }
-    Plays();
+    if (meaty_ > 0 && !entries.empty()) {
+        alignAt_ = 0;
+        phase_ = kAligns;
+    } else {
+        Plays();
+    }
+    return true;
+}
+
+// okiplan:4's oki_meaty, an option of the library at a time: played once against a riser
+// that guards (by sight, as the 'crouch' answer does) until it first touches the riser;
+// if that is more than `meaty` frames after the riser's first free one, the entry is taken
+// from that many steps further in instead (the riser up that much sooner in it), where its
+// player stood as the agent stands and had not begun its move's input: the same okizeme,
+// touching as the riser gets up. False: the copies couldn't be played.
+bool MixPlanner::Align()
+{
+    const Mix& lib = policy_->mix;
+    if (alignAt_ >= entries.size()) {
+        Plays();
+        return true;
+    }
+    const size_t o = alignAt_++;
+    if (!world_->Load(from_))
+        return false;
+    const std::vector<int>& acts = options_[o];
+    float now[kObsDim];
+    world_->View(side_, now);
+    std::vector<uint8_t> air(1, now[kSelfAir] > 0);
+    bool stun[2] = {stun0_[0], stun0_[1]}, thrown[2] = {thrown0_[0], thrown0_[1]};
+    int touch = -1;
+    for (int t = 0; t < lead + kAlignLook; t++) {
+        uint8_t bits = t < (int)acts.size() ? policy_->table[acts[t]] : (uint8_t)kCrouchGuard;
+        uint8_t theirs = sight_ > 0 && air[(size_t)std::max(0, t - sight_)] ? kBack : kCrouchGuard;
+        int facing[2] = {world_->Facing(0), world_->Facing(1)};
+        uint8_t input[2];
+        input[side_] = ToScreen(bits, facing[side_]);
+        input[1 - side_] = ToScreen(theirs, facing[1 - side_]);
+        if (!world_->Step(input))
+            return false;
+        frames++;
+        cost++;
+        world_->View(side_, now);
+        air.push_back(now[kSelfAir] > 0);
+        bool s[2] = {now[kSelfStun] > 0, now[kOppStun] > 0};
+        bool th[2] = {Thrown(Rint(now[kSelfAct])), Thrown(Rint(now[kOppAct]))};
+        bool mine = (s[0] && !stun[0]) || (th[0] && !thrown[0]);
+        bool its = (s[1] && !stun[1]) || (th[1] && !thrown[1]);
+        for (int k = 0; k < 2; k++) {
+            stun[k] = s[k];
+            thrown[k] = th[k];
+        }
+        if (world_->Over() || (t >= lead - 2 && mine))
+            break;
+        if (t >= lead - 2 && (its || Guard(Rint(now[kOppAct])))) {
+            touch = t - (lead - 1); // 0: on the riser's first free frame
+            break;
+        }
+    }
+    if (touch > meaty_) {
+        const Mix::Entry& e = lib.entries[entries[o]];
+        const int at = from_at_[o] + (touch - meaty_);
+        const double distance = fabs((double)view[kDx]) * 640;
+        if (at <= e.moveAt - kMotion && at < (int)e.size &&
+            fabs((double)lib.dist[e.begin + at] - distance) <= lib.tolerance &&
+            (lib.air[e.begin + at] != 0) == (view[kSelfAir] > 0)) {
+            from_at_[o] = at;
+            options_[o].assign(lib.actions.begin() + e.begin + at, lib.actions.begin() + e.begin + e.size);
+            aligned++;
+        }
+    }
     return true;
 }
 
@@ -496,6 +694,7 @@ void MixPlanner::BeginPress(int side, const std::vector<int>& actions, const flo
     hurtWorth_ = lib.hurtWorth;
     sight_ = lib.sight;
     bait_ = 0;
+    out_ = false;
 }
 
 // pressplan.Followups.pick.
@@ -581,6 +780,7 @@ bool MixPlanner::ThrowPrelude()
             return true;
         }
         frames++;
+        cost++;
         world_->View(side_, now);
         if (world_->Over() || now[kRoundOver] != 0 || now[kSelfStun] > 0) {
             Finish(kNothing);
@@ -609,6 +809,7 @@ bool MixPlanner::ThrowPrelude()
         if (!world_->Step(input) || world_->Over())
             break;
         frames++;
+        cost++;
     }
     if (lead < kThrowMinLead) {
         Finish(kNothing);
@@ -665,6 +866,7 @@ bool MixPlanner::ThrowRun()
         if (!world_->Step(input))
             break;
         frames++;
+        cost++;
         world_->View(side_, now);
         if (Thrown(Rint(now[kOppAct]))) {
             bool better = best_ < 0 || t < caught ||
@@ -711,6 +913,7 @@ bool MixPlanner::PressPrelude()
         if (!world_->Step(input))
             return false;
         frames++;
+        cost++;
         world_->View(side_, now);
         if (world_->Over() || now[kRoundOver] != 0 || now[kSelfStun] > 0 || now[kOppStun] > 0)
             return false;
@@ -771,6 +974,7 @@ bool MixPlanner::PressPrelude()
         if (!world_->Step(input) || world_->Over())
             break;
         frames++;
+        cost++;
     }
     if (lead < 0) {
         Finish(kNothing);
@@ -824,7 +1028,7 @@ bool MixPlanner::Run(Play& p, Clock::time_point deadline)
     const int total = lead + window_;
     float now[kObsDim];
     while (p.t < total) {
-        if (Clock::now() >= deadline)
+        if (Clock::now() >= deadline || (!press_ && !throw_ && budget_ > 0 && cost >= budget_))
             return false;
         uint8_t bits = kCrouchGuard;
         if (p.t < (int)acts.size()) {
@@ -834,6 +1038,7 @@ bool MixPlanner::Run(Play& p, Clock::time_point deadline)
                       p.delayed.begin() + (size_t)(delay + 1) * kObsDim, in_.begin());
             std::copy(p.history.begin(), p.history.end(), in_.begin() + kObsDim);
             policy_->LogProbs(in_.data(), probs_.data());
+            cost += ownCost_ - 1; // (the network's decision, in frames' worth)
             int n = policy_->Actions(), action = n - 1;
             if (deterministic_) {
                 action = (int)(std::max_element(probs_.begin(), probs_.begin() + n) - probs_.begin());
@@ -856,8 +1061,15 @@ bool MixPlanner::Run(Play& p, Clock::time_point deadline)
             theirs = kBack; // the guard by sight, `sight` frames late
         else if (p.answer == 2 && p.t < (int)schedule_.size())
             theirs = schedule_[p.t];
-        else if (p.answer == 3 && p.t >= lead - 2)
-            theirs = kUpBack;
+        else if (p.answer == 3 && p.t >= lead - 2) {
+            // Out of a corner: over the agent, a second jump at the top of the first, then
+            // forward held (as people leave, and advantages.py's escape).
+            int k = p.t - lead;
+            theirs = !(out_ && cornered_) ? kUpBack
+                     : k < kOutAgain ? kUpForward
+                     : k == kOutAgain ? kNeutral
+                     : k < kOutAgain + 4 ? kUpForward : kForward;
+        }
         else if (p.answer == 4 && p.t >= lead - 1)
             theirs = p.t % 2 == 0 ? kDownA : kDown;
         int facing[2] = {world_->Facing(0), world_->Facing(1)};
@@ -867,11 +1079,14 @@ bool MixPlanner::Run(Play& p, Clock::time_point deadline)
         if (!world_->Step(input))
             return true;
         frames++;
+        cost++;
         world_->View(side_, now);
         if (sight_ > 0)
             p.air.push_back(now[kSelfAir] > 0);
         if (p.t >= lead - 2 && Rint(now[kOppAct]) >= kFirstOwn)
             p.moved = true;
+        if (p.t >= lead - 2 && GuardGround(Rint(now[kOppAct])))
+            p.touched = true;
         if (own) {
             Push(p.history, p.prev, ToScreen(world_->Read(side_), facing[side_]));
             std::copy_backward(p.delayed.begin(), p.delayed.end() - kObsDim, p.delayed.end());
@@ -950,6 +1165,8 @@ void MixPlanner::Choose()
                    (p.first < 0 ? std::max(taken, hurtWorth_) : taken);
         if (bait_ > 0 && p.answer == 2 && p.moved && p.first == 0)
             w += bait_; // its reversal came out and missed: the punish
+        if (touch_ > 0 && !press_ && p.touched && p.first == 0)
+            w += touch_; // guarded, and nobody hit: the turn is still the agent's
         worth[(size_t)p.option * kAnswers + p.answer] = w;
         first[(size_t)p.option * kAnswers + p.answer] = p.first;
     }
@@ -1018,7 +1235,14 @@ bool MixPlanner::Work(Clock::time_point deadline)
         if (!ThrowRun())
             apart = true;
     }
-    while (!apart && phase_ == kPlays && Clock::now() < deadline) {
+    const bool okizeme = !press_ && !throw_; // (the budget is the okizeme's plan's)
+    while (!apart && phase_ == kAligns && Clock::now() < deadline &&
+           !(okizeme && budget_ > 0 && cost >= budget_)) {
+        if (!Align())
+            apart = true;
+    }
+    while (!apart && phase_ == kPlays && Clock::now() < deadline &&
+           !(okizeme && budget_ > 0 && cost >= budget_)) {
         Play& p = plays_[current_];
         bool loaded = p.started && p.state.valid ? world_->Load(p.state) : world_->Load(from_);
         if (!loaded) {

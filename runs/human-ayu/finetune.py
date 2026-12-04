@@ -110,7 +110,7 @@ def parse():
                         "bait=..,damage=..,patient=..,wake=..,jumpin=..) that "
                         "--vs-profile2-share of the matches with the advantages play instead "
                         "of --vs-rg ... --vs-jumpin's, drawn anew each chunk: opponents that "
-                        "defend as more than one kind of player (docs/training-v2.md, crowd)")
+                        "defend as more than one kind of player (docs/training-v2-log.md, crowd)")
     p.add_argument('--vs-profile2-share', type=float, default=0.5)
     p.add_argument('--vs-bait', type=float, nargs='*', default=[],
                    help="and the share of the learner's knockdowns on which they guard its wake-up "
@@ -118,7 +118,7 @@ def parse():
     p.add_argument('--vs-patient', type=float, nargs='*', default=[],
                    help="and the share of their guards' ends and their risings after which they hold "
                         "a guard (crouching or standing, drawn) for 20 steps, pressing nothing "
-                        "(advantages.py patient: a person's defence, docs/training-v2.md)")
+                        "(advantages.py patient: a person's defence, docs/training-v2-log.md)")
     p.add_argument('--vs-wake', type=float, nargs='*', default=[],
                    help="and the share of their risings on which they put out an invincible move "
                         "as soon as the game takes it (advantages.py wake)")
@@ -137,6 +137,11 @@ def parse():
                    help="the --vs opponents with the advantages change their habits within "
                         "a set by how their choices went (advantages.py's adapt: the share "
                         "of the way a habit moves each time)")
+    p.add_argument('--vs-extra', metavar='SPEC', default='',
+                   help="more of advantages.parse's habits for the first profile (--vs-rg ... "
+                        "--vs-jumpin's opponents), written as --vs-profile2 writes its own: "
+                        "antiair=1 here and in --vs-profile2 puts an opponent that anti-airs in "
+                        "every match with the advantages")
     p.add_argument('--vs-tech', type=float, default=0.0,
                    help="the --vs opponents with the advantages recover in the air as soon as "
                         "the game lets them, from this share of the combos they take there "
@@ -161,7 +166,8 @@ def parse():
                         "of these lengths (one drawn a set): the opponent's habits "
                         "(--vs-habits) are a set's, and the memory is kept over it "
                         "(default: every match a set)")
-    p.add_argument('--focus', choices=('setup', 'charge', 'reversal', 'air', 'out'),
+    p.add_argument('--focus', choices=('setup', 'charge', 'reversal', 'air', 'out', 'press',
+                                       'corner', 'initiative'),
                    help="a shaping reward (focus.py)")
     p.add_argument('--focus-coef', type=float, default=0.02)
     p.add_argument('--press-cost', type=float, default=0,
@@ -266,7 +272,7 @@ def parse():
     p.add_argument('--lr', type=float, default=1e-4)
     p.add_argument('--lr-end', type=float, default=None,
                    help='the learning rate falls linearly from --lr to this over the run, from '
-                        "its start's steps to --budget (docs/training-v2.md: the spread of the "
+                        "its start's steps to --budget (docs/training-v2-log.md: the spread of the "
                         "chunks' wandering shrinks with the step)")
     p.add_argument('--average', action='store_true',
                    help="keep a running mean of the chunks' weights (avg.zip): it is what is "
@@ -336,12 +342,17 @@ def parse():
 def vs_advantage(args, j):
     """The --vs opponent j's advantages (advantages.parse's keys)."""
     get = lambda v, default: v[j] if v else default
-    return dict(rg=get(args.vs_rg, 0.0), reversal=get(args.vs_reversal, 0.0),
-                throw=get(args.vs_throw, 0.0), damage=get(args.vs_damage, 1.0),
-                bait=get(args.vs_bait, 0.0), patient=get(args.vs_patient, 0.0),
-                wake=get(args.vs_wake, 0.0), jumpin=get(args.vs_jumpin, 0.0),
-                habits=args.vs_habits, adapt=args.vs_adapt, wide=args.vs_habits_wide,
-                tech=args.vs_tech)
+    out = dict(rg=get(args.vs_rg, 0.0), reversal=get(args.vs_reversal, 0.0),
+               throw=get(args.vs_throw, 0.0), damage=get(args.vs_damage, 1.0),
+               bait=get(args.vs_bait, 0.0), patient=get(args.vs_patient, 0.0),
+               wake=get(args.vs_wake, 0.0), jumpin=get(args.vs_jumpin, 0.0),
+               habits=args.vs_habits, adapt=args.vs_adapt, wide=args.vs_habits_wide,
+               tech=args.vs_tech)
+    if args.vs_extra:  # (--vs-extra's habits, over the ones above)
+        import advantages
+        advantages.parse(args.vs_extra)  # (an unknown habit: an error here)
+        out.update((k, float(v)) for k, v in (x.split('=') for x in args.vs_extra.split(',') if x))
+    return out
 
 
 def told_width(args):
@@ -933,6 +944,7 @@ def main():
                        vs_throw=args.vs_throw, vs_bait=args.vs_bait, vs_patient=args.vs_patient,
                        vs_wake=args.vs_wake, vs_jumpin=args.vs_jumpin, tell=args.tell, vs_habits=args.vs_habits, vs_adapt=args.vs_adapt,
                        vs_habits_wide=args.vs_habits_wide, vs_tech=args.vs_tech,
+                       vs_extra=args.vs_extra,
                        **({'memory': memory_config(args)} if args.memory else {}), sets=args.sets,
                        vs_adv_share=args.vs_adv_share,
                        vs_profile2=args.vs_profile2, vs_profile2_share=args.vs_profile2_share,
@@ -1116,7 +1128,8 @@ def main():
             trials = dict(env.take_trials(), pool=len(pool.starts), kinds=pool.kinds())
         if results and args.vs:  # the best evaluated so far (best.zip; the 64-match check is after)
             worth = score(results, len(args.vs), cpu_hp)
-            best = max((h.get('score', -1) for h in history), default=-1)
+            best = max((h['score'] for h in history if h.get('score') is not None),
+                       default=-1)  # (a chunk --eval-every left out has none)
             if worth > best:
                 import shutil
                 shutil.copyfile(eval_path, os.path.join(args.out, 'best.zip'))
@@ -1131,6 +1144,8 @@ def main():
                             ep_return=float(np.mean(returns)) if returns else None,
                             focus_per_min=focus_rate, practice=trials, assist=assist,
                             vs_assist=vs_plans, modules=played, eval=results))
+        if args.focus == 'initiative':
+            history[-1]['initiative'] = {k: focus[k] for k in ('wake_hit', 'wake_follow', 'pressure_follow')}
         print(f'[{model.num_timesteps / 1e6:.1f}M steps, {seconds:.0f}s + eval {eval_seconds:.0f}s, '
               f'L{level}, KL {model.policy.prior_kl:.3f}'
               + ('' if getattr(model.policy, 'prior_where_seen', None) is None else

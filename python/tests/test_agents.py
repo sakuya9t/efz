@@ -410,6 +410,25 @@ class PlaysAsTheModel(unittest.TestCase):
             env.close()
             native.close()
 
+    def test_external_inputs_update_what_the_agent_remembers(self):
+        from efz_env.agent import Agent
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=4, delay=5, frame_skip=1, seed=2)
+            out = os.path.join(folder, 'agent.efzagent')
+            export_agent(path, out, check=False)
+            native = NativeAgent(out, deterministic=True)
+            reference = Agent(path, deterministic=True)
+            rng = np.random.default_rng(19)
+            for _ in range(200):
+                obs = rng.normal(size=168).astype(np.float32)
+                obs[[18, 50, 34, 66]] = 0
+                native.step(obs)
+                self.assertEqual(native.last_action, reference.decide(obs[None])[0])
+                actual = rng.choice(reference.table.table)
+                reference.observe([actual])
+                native.played(actual)
+            native.close()
+
     def test_every_frame(self):
         self.play(1)
 
@@ -616,6 +635,123 @@ class PlansAsRedteam(unittest.TestCase):
             self.assertGreater(settled, 1)
             native.close()
         env.close()
+
+    def test_a_settled_plan_lets_go_of_a_route_that_deals_nothing(self):
+        """A plan chosen from the options played by its due time takes a route only if it
+        still deals something there (or more than its own play, where that was played):
+        the rest of the route it is on, played first and dealing nothing (a combo's last
+        hit: what the recording went on to press), is let go for its own play. Held on to,
+        it kept the okizeme from being planned until the combo counter cleared."""
+        from efz_env import ActionTable, EfzVecEnv
+        from efz_env.history import InputHistory
+        actions_of = ActionTable()
+        table = actions_of.table
+        idle = next(k for k, a in enumerate(actions_of.actions) if a == (5, ''))
+        env = EfzVecEnv(DATA, 1, num_threads=1, frame_skip=1, skip_noninteractive=False,
+                        autoreset='disabled', max_frames=0)
+        env.set_matches(chars=('ayu', 'mai'), stage=0, cpu=(False, False))
+        hits = self.hits(env, again=True)
+        starters = sorted({h['starter'] for h in hits})
+        rng = np.random.default_rng(13)
+        library = random_routes(rng, starters, per=12, delay=self.DELAY, marks_to=starters)
+        for route in library:  # routes that press nothing: none deals more than the hit's own
+            route['actions'] = np.full_like(route['actions'], idle)
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            export_agent(path, out, check=False, library=library, replan=True)
+            native = NativeAgent(out, deterministic=True)
+            let_go = settled = 0
+            for h in hits[:16]:
+                env.load_state(0, h['state'])
+                actions = np.full(self.DELAY, idle)
+                hist = InputHistory((1,), self.HISTORY)
+                hist.buf[0], hist.prev[0] = h['hist'], h['prev']
+                for a in actions:
+                    hist.push(table[np.array([a])])
+                args = (env, 0, 0, h['starter'], actions, hist.buf[0], int(hist.prev[0]))
+                extra = np.full(60, idle)  # the rest of a route that presses nothing more
+                native.plan_budget(0)
+                whole = native.plan(*args, extra=extra)
+                if whole['outcome'] != 'planned' or len(whole['tried']) < 4:
+                    continue
+                kept = whole['tried'].index(('extra', 0))
+                for share in (8, 4, 2):
+                    native.plan_budget(max(self.DELAY + 2, whole['frames'] // share), settle=True, own=1)
+                    part = native.plan(*args, extra=extra)
+                    if part['outcome'] != 'settled':
+                        continue
+                    settled += 1
+                    j = part['chosen']
+                    if j is not None:  # only a route that deals something from here
+                        self.assertGreater(float(part['dealt'][j]), 0.0)
+                    if float(whole['dealt'][kept]) == 0:  # (played first: always among them)
+                        self.assertIsNone(j)
+                        let_go += 1
+            native.plan_budget(0)
+            self.assertGreater(settled, 2)
+            self.assertGreater(let_go, 0, 'no settled plan whose kept route dealt nothing')
+            native.close()
+        env.close()
+
+    def test_context_routes_keep_a_legacy_option_and_retrieve_the_closest(self):
+        from pathlib import Path
+        from efz_env import EfzVecEnv
+        from efz_env.export import _tensor, read_agent
+        env = EfzVecEnv(DATA, 1, num_threads=1, frame_skip=1, skip_noninteractive=False,
+                        autoreset='disabled', max_frames=0)
+        self.addCleanup(env.close)
+        env.set_matches(chars=('ayu', 'mai'), stage=0, cpu=(False, False))
+        hit = self.hits(env)[0]
+        env.load_state(0, hit['state'])
+        args = (env, 0, 0, hit['starter'], [0] * self.DELAY, hit['hist'], hit['prev'])
+        with tempfile.TemporaryDirectory() as folder:
+            model, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY)
+            path = Path(folder) / 'routes.efzagent'
+            lib = random_routes(np.random.default_rng(42), [hit['starter']], per=6,
+                                delay=self.DELAY, victims=('mai', 'mai'))
+            export_agent(model, path, check=False, library=lib, replan=True, per_start=2)
+            base = NativeAgent(path)
+            old = base.plan(*args)
+            base.close()
+            self.assertEqual(len(old['tried']), 3)
+            _, _, tensors = read_agent(path)
+            ids = tensors['routes.pool.route']
+            row = next(i for i, k in enumerate(ids) if lib[k]['starter'] == hit['starter']
+                       and (k, 0) not in old['tried'])
+            features = [4, 14, 46, 16, 48, 45, 10, 11, 9, 31, 18, 50, 19, 23]
+            context = np.full((len(ids), len(features) + 1), 1000., np.float32)
+            context[:, -1] = 0
+            context[row, :-1] = old['expected'][features]
+            rewrite(path, keys={'modules': 'policy:1,routes:2', 'route_context_keep': '1',
+                                'source.route_records': 'matches.csv sha256:example'})
+            with self.assertRaisesRegex(RuntimeError, 'route contexts'):
+                NativeAgent(path)
+            data = path.read_bytes()
+            offset = 16 + struct.unpack_from('<I', data, 12)[0]
+            count, = struct.unpack_from('<I', data, offset)
+
+            def write_context(rows):
+                path.write_bytes(data[:offset] + struct.pack('<I', count + 1) + data[offset+4:] +
+                                 _tensor('routes.pool.context', rows))
+
+            write_context(context[:-1])
+            with self.assertRaisesRegex(RuntimeError, 'invalid recorded route contexts'):
+                NativeAgent(path)
+            write_context(context)
+            carried = Path(folder) / 'carried.efzagent'
+            export_agent(model, carried, check=False, parts_from=path)
+            for candidate in (path, carried):
+                agent = NativeAgent(candidate)
+                self.assertEqual(agent.modules, 'policy:1,routes:2')
+                self.assertEqual(read_header(candidate)[1]['source.route_records'],
+                                 'matches.csv sha256:example')
+                self.assertEqual(agent.plan(*args)['tried'],
+                                 [old['tried'][0], (ids[row], 0), ('own', 0)])
+                agent.close()
+            rewrite(path, keys={'modules': 'policy:1,routes:1'})
+            with self.assertRaisesRegex(RuntimeError, 'route contexts'):
+                NativeAgent(path)
 
     def test_a_route_from_the_step_after_the_hit(self):
         """route_confirm: a file's routes begin that many steps after its hit instead of
@@ -910,6 +1046,85 @@ class OkizemeAsOkiplan(unittest.TestCase):
             native.close()
             env.close()
 
+    def test_played_in_a_match_from_the_knockdowns_first_frames(self):
+        """okiplan:4's settings (the options re-timed to touch as the riser gets up, a
+        guarded touch's worth, the frames the planner works in played as the library's
+        nearest entry or a walk in): the plans are made from where the game is once those
+        frames were played, as the plain planner's are (none elsewhere: what the planner
+        played on its copy before the plan is what the player then pressed)."""
+        from efz_env import ActionTable, EfzVecEnv
+        table = ActionTable()
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            lib = self.library(False, np.random.default_rng(2)) + \
+                self.library(True, np.random.default_rng(3))
+            export_agent(path, out, check=False,
+                         okiplan=dict(library=lib, answers=self.answers, per_plan=3, window=20,
+                                      tolerance=400, think=4, skip=0.05, meaty=1, touch=150.0,
+                                      walk=70, lead=1, ready=1))
+            native = NativeAgent(out, seed=5)
+            self.assertIn('okiplan:4', native.modules)
+            env = EfzVecEnv(DATA, 1, frame_skip=1, rounds_to_win=2, max_frames=0, seed=3,
+                            autoreset='disabled')
+            rng = np.random.default_rng(0)
+            a = np.zeros((1, 2), np.uint8)
+            total = {}
+            for match in range(6):
+                env.set_matches(chars=('ayu', 'mai'))
+                obs = env.reset()
+                native.attach(env, 0, 0, seed=match) if match == 0 else native.reset(match)
+                for _ in range(20000):
+                    live = obs[0, 0, 2] == 0 and obs[0, 0, 3] == 0
+                    a[0, 0] = native.step(obs[0, 0], live)
+                    a[0, 1] = table.table[rng.integers(9)]  # (it only moves)
+                    obs, _, term, trunc, _ = env.step(a)
+                    if term[0] or trunc[0]:
+                        break
+                for k, v in native.stats().items():
+                    total[k] = total.get(k, 0) + v
+                if total['oki_plans'] >= 3:
+                    break
+            self.assertGreaterEqual(total['oki_plans'], 1, total)
+            self.assertEqual(total['oki_elsewhere'], 0, total)
+            self.assertEqual(total['oki_late'], 0, total)
+            self.assertEqual(total['oki_asked'], total['oki_plans'] + total['oki_nothing'] +
+                             total['oki_apart'], total)
+            native.attach(None)
+            native.close()
+            env.close()
+
+    def test_settings_on_a_carried_okizeme(self):
+        # The planner's settings alone, for the planned okizeme another file carries: the
+        # library as it is, the keys set (and the module's version by what the file uses).
+        from efz_env.export import read_agent
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            first, second, third = (os.path.join(folder, f'{k}.efzagent') for k in 'abc')
+            lib = self.library(False, np.random.default_rng(0))
+            export_agent(path, first, check=False,
+                         okiplan=dict(library=lib, answers=self.answers, per_plan=5))
+            _, keys, tensors = read_agent(first)
+            self.assertIn('okiplan:1', keys['modules'])
+            self.assertNotIn('oki_out', keys)
+            export_agent(path, second, check=False, parts_from=first, okiplan=dict(out=1, window=33))
+            _, again, carried = read_agent(second)
+            self.assertIn('okiplan:3', again['modules'])
+            self.assertEqual((int(again['oki_out']), int(again['oki_window'])), (1, 33))
+            self.assertEqual(again['oki_per_plan'], keys['oki_per_plan'])
+            for name in tensors:
+                if name.startswith('oki.'):
+                    np.testing.assert_array_equal(tensors[name], carried[name], err_msg=name)
+            export_agent(path, third, check=False, parts_from=second, okiplan=dict(out=0))
+            _, back, _ = read_agent(third)
+            self.assertIn('okiplan:1', back['modules'])
+            self.assertNotIn('oki_out', back)
+            self.assertEqual(int(back['oki_window']), 33)
+            with self.assertRaises(ValueError):  # (no okizeme to set them on)
+                export_agent(path, third, check=False, okiplan=dict(out=1))
+            with self.assertRaises(ValueError):
+                export_agent(path, third, check=False, parts_from=second, okiplan=dict(nope=1))
+
     def test_the_same_plans(self):
         from efz_env.modules import sampler
         okiplan = self.okiplan
@@ -929,10 +1144,12 @@ class OkizemeAsOkiplan(unittest.TestCase):
         from efz_env.memory import K
         # (doubt, skip, and okiplan:2's: sight, the riser's guard by what it saw that many
         # steps ago; bait, a reversal that came out and missed counted as its punish)
-        for doubt, skip, sight, bait in ((0.0, 0.0, 0, 0.0), (0.3, 0.0, 0, 0.0),
-                                         (0.3, 0.12, 0, 0.0), (0.0, 0.12, 0, 0.0),
-                                         (0.0, 0.0, 6, 0.0), (0.0, 0.0, 0, 500.0),
-                                         (0.3, 0.12, 3, 700.0)):
+        # okiplan:3's: out, a cornered riser's jump answer forward (over the agent)
+        for doubt, skip, sight, bait, way in ((0.0, 0.0, 0, 0.0, 0), (0.3, 0.0, 0, 0.0, 0),
+                                              (0.3, 0.12, 0, 0.0, 0), (0.0, 0.12, 0, 0.0, 0),
+                                              (0.0, 0.0, 6, 0.0, 0), (0.0, 0.0, 0, 500.0, 0),
+                                              (0.3, 0.12, 3, 700.0, 0), (0.0, 0.0, 0, 0.0, 1),
+                                              (0.3, 0.12, 3, 700.0, 1)):
             with tempfile.TemporaryDirectory() as folder:
                 path, model = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
                 out = os.path.join(folder, 'agent.efzagent')
@@ -941,12 +1158,13 @@ class OkizemeAsOkiplan(unittest.TestCase):
                     air = bool(view[okiplan.SELF_AIR] > 0)
                     lib = self.library(air, np.random.default_rng(compared))
                     options = dict(per_plan=5, per_class=2, window=40, wait=30, tolerance=400,
-                                   doubt=doubt, skip=skip, sight=sight, bait=bait)
+                                   doubt=doubt, skip=skip, sight=sight, bait=bait, out=way)
                     export_agent(path, out, check=False,
                                  okiplan=dict(library=lib, answers=self.answers, **options))
                     native = NativeAgent(out, deterministic=True)
                     # (a file that uses neither is one the first version's game loads)
-                    self.assertIn('okiplan:2' if sight or bait else 'okiplan:1', native.modules)
+                    self.assertIn('okiplan:3' if way else 'okiplan:2' if sight or bait
+                                  else 'okiplan:1', native.modules)
                     np.testing.assert_allclose(
                         native.counts(mode=1)[1],
                         okiplan.belief(np.zeros(len(K)), 6.0, 6.0, sight=bool(sight)), rtol=1e-12)
@@ -1709,6 +1927,186 @@ class RiseAsRisePy(unittest.TestCase):
                               keys['rise_recoil_soon'], keys['rise_recoil_low'], keys['rise_recoil_high']),
                              ('22', '12', '0', '34', '0.3', '0.6'))
 
+    def test_the_guard_goes_on_once_it_is_up(self):
+        """hold: a rising guarded through goes on guarding by sight after it sees itself
+        up, while the attacker goes on, until `gap` steps without that. The game's and
+        rise.py's, step by step."""
+        rise = self.rise
+        d = self.DELAY
+        ATTACK = 0xd8
+        byte = {rise.STAND_GUARD: 0x02, rise.CROUCH_GUARD: 0x06}
+        # Lying with the attacker near and in a move; up at step 20; the attacker's move
+        # goes on to step 40, then it stands.
+        script = [(8, 0, 60, False, 0, 0), (12, self.LYING, 60, False, ATTACK, 0),
+                  (20, 0, 60, False, ATTACK, 0), (30, 0, 60, False, 0, 0)]
+        views = self.views(script)
+        for hold, until in ((0, 20), (30, 40 + 7), (12, 20 + 12)):  # (the eighth quiet step is its own)
+            with tempfile.TemporaryDirectory() as folder:
+                path, _ = make_model(folder, history=self.HISTORY, delay=d, seed=3)
+                plain, out = os.path.join(folder, 'plain.efzagent'), os.path.join(folder, 'rise.efzagent')
+                export_agent(path, plain, check=False)
+                export_agent(path, out, check=False, rise=dict(low=-1.0, high=0.0, hold=hold))
+                native, base = NativeAgent(out, deterministic=True), NativeAgent(plain, deterministic=True)
+                got, own = self.played(native, views), self.played(base, views)
+                stats = native.stats()
+                native.close()
+                base.close()
+            m = self.modules.REGISTRY['rise'](None, 'batch', {}, dict(
+                guard=True, plain=True, carry=True, low=-1.0, high=0.0, hold=hold), None)
+            m.batch(1)
+            theirs = []
+            for t in range(len(views)):
+                seen = [views[max(0, t - k)] for k in range(d + 1)]
+                ctx = self.modules.Context(seen[d], seen[0], seen=seen,
+                                           hist=np.zeros((self.HISTORY, 6), np.float32))
+                m.watch(0, ctx)
+                theirs.append(m.act(0, ctx))
+            # guarded from where it sees itself down to where it sees the hold's end
+            for t in range(8 + d, len(views)):
+                if t < until + d:
+                    self.assertEqual(got[t], 0x06, (hold, t))
+                    self.assertEqual(byte[theirs[t]], 0x06, (hold, t))
+                else:
+                    self.assertEqual(got[t], own[t], (hold, t))
+                    self.assertIsNone(theirs[t], (hold, t))
+            self.assertEqual(stats['rise_held'], until - 20)
+            self.assertEqual(m.stats()['held'], until - 20)
+
+    def test_a_string_guarded_on(self):
+        """press: a string that is held is guarded on by sight from the first view of its
+        guard until press steps after the last (or the opponent away, or hit); the exits
+        out of the strings not held are counted, and the next string held as often as
+        they were caught. The game's and rise.py's, step by step."""
+        rise = self.rise
+        d = self.DELAY
+        GUARD, ATTACK, MOVE, HIT = 0x97, 0xc8, 0xcc, 0x3b
+        byte = {rise.STAND_GUARD: 0x02, rise.CROUCH_GUARD: 0x06}
+
+        def both(script, air=(), **options):
+            """(the game's bytes, its own play's, its counts, rise.py's actions, its counts);
+            air: the steps on which it is in the air itself."""
+            views = self.views(script)
+            for t in air:
+                views[t][rise.SELF_AIR] = 1.0
+            options = dict(dict(press=20), **options)
+            with tempfile.TemporaryDirectory() as folder:
+                path, _ = make_model(folder, history=self.HISTORY, delay=d, seed=3)
+                plain, out = os.path.join(folder, 'plain.efzagent'), os.path.join(folder, 'rise.efzagent')
+                export_agent(path, plain, check=False)
+                export_agent(path, out, check=False, rise=dict(low=2.0, high=3.0, **options))  # (no rising guarded)
+                native, base = NativeAgent(out, deterministic=True), NativeAgent(plain, deterministic=True)
+                got, own = self.played(native, views), self.played(base, views)
+                stats = native.stats()
+                native.close()
+                base.close()
+            m = self.modules.REGISTRY['rise'](None, 'batch', {}, dict(
+                guard=True, plain=True, carry=True, low=2.0, high=3.0, **options), None)
+            m.batch(1)
+            theirs = []
+            for t in range(len(views)):
+                seen = [views[max(0, t - k)] for k in range(d + 1)]
+                ctx = self.modules.Context(seen[d], seen[0], seen=seen,
+                                           hist=np.zeros((self.HISTORY, 6), np.float32))
+                m.watch(0, ctx)
+                theirs.append(m.act(0, ctx))
+            return got, own, stats, theirs, dict(m.stats(), chance=m.press_chance(0))
+
+        held = dict(press_low=-1.0, press_high=0.0, press_free=0, press_open=0)   # every string held
+        let = dict(press_low=2.0, press_high=3.0)     # none
+        lead = [(8, 0, 60, False, 0, 0), (6, GUARD, 60, False, ATTACK, 0)]
+        cases = dict(
+            # (the script, the steps guarded on as it sees them: from, to)
+            through=(lead + [(40, 0, 60, False, 0, 0)], 8, 14 + 20),
+            again=(lead + [(10, 0, 60, False, 0, 0), (4, GUARD, 60, False, ATTACK, 0), (40, 0, 60, False, 0, 0)],
+                   8, 28 + 20),
+            away=(lead + [(40, 0, 300, False, 0, 0)], 8, 14 + 8),
+            hit=(lead + [(6, 0, 60, False, 0, 0), (30, 0, 60, False, HIT, 0)], 8, 20 + 1),
+            opened=(lead + [(6, 0, 60, False, 0, 0), (6, HIT, 60, False, ATTACK, 800), (30, 0, 60, False, 0, 0)],
+                    8, 20 + 1),
+            flight=(lead + [(10, 0, 60, True, 0, 0), (30, 0, 60, False, 0, 0)], 8, 14 + 20),
+        )
+        for name, (script, a, b) in cases.items():
+            got, own, stats, theirs, counts = both(script, **held)
+            for t in range(len(got)):
+                if a + d <= t < b + d - 1:
+                    stand = name == 'flight' and 14 + d <= t < 24 + d
+                    self.assertEqual(got[t], 0x02 if stand else 0x06, (name, t))
+                    self.assertEqual(byte[theirs[t]], got[t], (name, t))
+                elif t >= b + d:
+                    self.assertEqual(got[t], own[t], (name, t))
+                    self.assertIsNone(theirs[t], (name, t))
+            self.assertEqual((stats['rise_strings'], stats['rise_strings_held'], stats['rise_exits']),
+                             (1, 1, 0), name)
+            self.assertEqual((counts['strings'], counts['strings_held'], counts['exits']), (1, 1, 0), name)
+            self.assertEqual(stats['rise_press_steps'], counts['press_steps'], name)
+            self.assertEqual(stats['rise_press_steps'], sum(x is not None for x in theirs), name)
+        # Strings not held: its own play, and the exits read. A move after the guard that
+        # is caught, one that gets away, a jump out that is caught, a move long after.
+        caught = lead + [(4, 0, 60, False, 0, 0), (6, MOVE, 60, False, 0, 0), (6, HIT, 60, False, ATTACK, 700)]
+        away = lead + [(4, 0, 60, False, 0, 0), (6, MOVE, 60, False, 0, 0), (6, MOVE, 60, False, HIT, 0)]
+        late = lead + [(40, 0, 60, False, 0, 0), (6, MOVE, 60, False, 0, 0), (6, HIT, 60, False, ATTACK, 700)]
+        quiet = [(40, 0, 300, False, 0, 0)]
+        for script, air, exits, on, won in ((caught, (), 1, 1, 0), (away, (), 1, 0, 1), (late, (), 0, 0, 0),
+                                            (lead + [(10, 0, 60, False, 0, 0), (6, HIT, 60, False, ATTACK, 700)],
+                                             range(18, 24), 1, 1, 0),
+                                            (caught + quiet + away + quiet + caught, (), 3, 2, 1)):
+            got, own, stats, theirs, counts = both(script, air=air, **let)
+            self.assertEqual(got, own)
+            self.assertTrue(all(x is None for x in theirs))
+            self.assertEqual((stats['rise_exits'], stats['rise_exits_caught'], stats['rise_exits_won']),
+                             (exits, on, won))
+            self.assertEqual((counts['exits'], counts['exits_caught'], counts['exits_won']), (exits, on, won))
+            self.assertEqual(stats['rise_strings_held'], 0)
+        # The read: over the prior (0.3 an exit, as 4 exits) one caught is (1.2 + 1) / 5 =
+        # 0.44, which holds (0.44 - 0.3) / 0.5 of the next strings (none before it: no
+        # draw's luck); two caught and one that won, (1.2 + 1) / 7.
+        got, own, stats, theirs, counts = both(caught, press_low=0.3, press_high=0.8, press_lost=0.3,
+                                               press_prior=4, press_open=0, press_free=0)
+        self.assertEqual((stats['rise_exits_caught'], counts['exits_caught']), (1, 1))
+        self.assertAlmostEqual(counts['chance'], (2.2 / 5 - 0.3) / 0.5, places=6)
+        self.assertEqual(stats['rise_press_chance'], round(1000 * counts['chance']))
+        # Three caught and one that won, over a prior of -0.2: 0.04, -0.13, 0.03, then
+        # (-0.8 + 3 - 1) / 8 = 0.15 (no string held on the way: none above press_low).
+        got, own, stats, theirs, counts = both(caught + quiet + away + quiet + caught + quiet + caught,
+                                               press_lost=-0.2, press_low=0.1, press_high=0.8, press_prior=4,
+                                               press_open=0, press_free=0)
+        self.assertEqual((stats['rise_exits'], stats['rise_exits_caught'], stats['rise_exits_won']), (4, 3, 1))
+        self.assertEqual((counts['exits'], counts['exits_caught'], counts['exits_won']), (4, 3, 1))
+        self.assertAlmostEqual(counts['chance'], (1.2 / 8 - 0.1) / 0.7, places=6)
+        self.assertEqual(stats['rise_press_chance'], round(1000 * counts['chance']))
+        # What holding costs: a held string it is not hit in, one it is hit in, one it is
+        # thrown in after the guard; over the holds' prior (0.5, as 4): 0.5, 0.4, 0.5 as
+        # each is drawn for (every one held: 1.0 less that, between -0.5 and 0.5), then
+        # (2 + 2) / 7; then the share kept free.
+        opened = lead + [(6, HIT, 60, False, ATTACK, 700), (40, 0, 300, False, 0, 0)]
+        thrown = lead + [(8, 0, 60, False, 0, 0), (6, 0x64, 60, False, 0xdd, 600), (40, 0, 300, False, 0, 0)]
+        clean = lead + [(40, 0, 300, False, 0, 0)]
+        cost = dict(press_lost=1.0, press_open=0.5, press_low=-0.5, press_high=0.5, press_prior=4)
+        for free, chance in ((0, 1.0 - 4 / 7 + 0.5), (0.5, 0.5)):
+            got, own, stats, theirs, counts = both(clean + opened + thrown, press_free=free, **cost)
+            # (each string's draw is at a chance of 1 - press_free: all held with none kept free)
+            if free == 0:
+                self.assertEqual((stats['rise_strings_held'], stats['rise_holds_opened']), (3, 2))
+                self.assertEqual((counts['strings_held'], counts['holds_opened']), (3, 2))
+                self.assertAlmostEqual(counts['chance'], chance, places=6)
+                self.assertEqual(stats['rise_press_chance'], round(1000 * counts['chance']))
+            else:
+                self.assertLessEqual(stats['rise_press_chance'], 500)
+                self.assertLessEqual(counts['chance'], 0.5)
+        with tempfile.TemporaryDirectory() as folder:  # the file's defaults
+            path, _ = make_model(folder, history=self.HISTORY, delay=d, seed=3)
+            out = os.path.join(folder, 'rise.efzagent')
+            export_agent(path, out, check=False, rise=dict(press=36))
+            keys = read_header(out)[1]
+            self.assertEqual((keys['rise_press'], keys['rise_press_near'], keys['rise_press_gap'],
+                              keys['rise_press_exit'], keys['rise_press_soon'], keys['rise_press_prior'],
+                              keys['rise_press_lost'], keys['rise_press_low'], keys['rise_press_high'],
+                              keys['rise_press_open'], keys['rise_press_free']),
+                             ('36', '200.0', '8', '30', '50', '4.0', '0.1', '-0.05', '0.15', '0.15', '0.34'))
+            native = NativeAgent(out, deterministic=True)
+            self.assertEqual(native.stats()['rise_press_chance'], 0)  # (none held at a match's start)
+            native.close()
+
     def test_the_same_read_of_the_attacker(self):
         # A rising the attacker leaves alone (no move of its own as the agent sees itself
         # up), and one it is in a move at.
@@ -1876,6 +2274,28 @@ class RiskAsRiskPy(unittest.TestCase):
             self.assertEqual((stats['never']['risk_jumps_stopped'], stats['never']['risk_jump_chance']), (0, 0))
             for a in agents.values():
                 a.close()
+            # risk_jump_hold: a stop lasts. The opponent near for two steps in every 22 (a
+            # jump asked for again after longer than the same press), an even account:
+            # without the hold each is drawn anew, with it the first stop is the last draw.
+            bursts = [view(dx=100 if t % 22 < 2 else 500) for t in range(22 * 24)]
+            near = [t for t in range(len(bursts)) if (t - self.DELAY) % 22 < 2]  # (as it sees them)
+            got, stats = {}, {}
+            for name, hold in (('anew', 0), ('held', 10000)):
+                files[name] = os.path.join(folder, name + '.efzagent')
+                export_agent(path, files[name], check=False, risk=dict(moves=moves, jump=0.0, jump_hold=hold))
+                agent = NativeAgent(files[name], deterministic=True)
+                got[name], stats[name] = [agent.step(v) for v in bursts], agent.stats()
+                agent.close()
+            self.assertEqual(int(read_header(files['held'])[1]['risk_jump_hold']), 10000)
+            self.assertNotIn('risk_jump_hold', read_header(files['plain'])[1])
+            self.assertGreater(stats['anew']['risk_jumps'], 20)
+            self.assertGreater(stats['anew']['risk_jumps_stopped'], 1)
+            self.assertGreater(stats['anew']['risk_jumps_let'], 1)
+            self.assertEqual(stats['held']['risk_jumps_stopped'], 1)
+            self.assertEqual(stats['held']['risk_jumps'], stats['held']['risk_jumps_let'] + 1)
+            out = [t for t in near if got['held'][t] & 0x0f == 0x09]  # (the jumps that got out)
+            self.assertLessEqual(len(out), 2 * stats['held']['risk_jumps_let'])
+            self.assertLess(max(out, default=-1), near[-8])  # (none after the stop: 2 ** -20 that there is none)
             # One jump let out, seen in the air, 900 HP lost inside its window: the account.
             agent = NativeAgent(files['never'], deterministic=True)
             for _ in range(400):

@@ -1,24 +1,28 @@
-// OPTIONS' CPU COMBO row (src/scene6.cpp, efz::OptionsHooks) and the native game's own
-// settings file, options.ini in the save folder: what key.ini doesn't hold. key.ini is
-// the original's (157 bytes: four presets of key bindings with the page's settings in
-// the first, and the preset chosen), which config.exe and EfzRevival read and write too.
+// OPTIONS' pages (src/scene6.cpp, efz::OptionsHooks) and the native game's own settings
+// file, options.ini in the save folder.
 //
-// CPU COMBO: whether the game's CPU plays its combos from its character's agent file
-// (port/agent/play.cpp, docs/agents.md), aimed at its level's share of the most damaging
-// combo found at each hit. Off by default.
+//   1 GAME     the game's own page, as the original has it (key.ini's settings)
+//   2 REVIVAL  EfzRevival's settings offline (docs/revival-features.md): its features on
+//              or off, and each of them; the music
+//   3 NETPLAY  EfzRevival's netplay settings: the hole-punching server, the rollback and
+//              the rest
+//   4 NATIVE   the native game's: the CPU's combos (docs/agents.md); the fight records
+//              of the modes but VS HUMAN (docs/logging.md); the language, the
+//              resolution and HD output, to come
 //
-// The row is made from the page's own pictures, as NET PLAY's title row is
-// (port/netplay/titleitem.cpp): CPU from CPU LEVEL's label (ＣＰＵ難易度), コンボ from the
-// character record page's 最大コンボ数 (system\score.dat, which the page loads too, with
-// the same 32 colours), its bar from the page's. Its values, なし (off) and あり (on), are
-// in no picture of the game: they are the glyphs below, drawn with the colours the
-// page's letters use, white and grey. If the pictures aren't 4.02's (a translation
-// patch), the row is the page's bar with its text written over it in SDL's font.
+// Tab, or either side's C (D back), turns the page. Pages 2 on look as the game's own:
+// over its background and title, its black bands a row, its greys and white, the choices
+// side by side; in SDL's font (the game's pictures have no letters for them). A page has
+// seven rows at most, the eighth band says what the one chosen does: settings that don't
+// fit take another page, as EfzRevival's do. What Revival has a key for is written to
+// EfzRevival.ini (port/revival/config.h: the file's other lines and its encoding kept, so
+// Revival reads it as ever); what it hasn't, to options.ini.
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <map>
+#include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,279 +31,25 @@
 #include "log.h"
 #include "options.h"
 #include "platform.h"
+#include "revival/config.h"
+#include "revival/music.h"
 
 namespace efz {
 
 namespace {
 
-const int kWidth = 320, kRow = 14;
-const int kBase = 161; // the page's pictures' first colour (CScene6 loads them there)
-const int kGreyTop = 95, kWhiteTop = 261, kPitch = 18; // config_ob's rows, plain and highlighted
-const int kCpuLevelItem = 3, kBarItem = 5;             // CPU LEVEL's row; a row with a short label
-const int kCpuX0 = 16, kCpuX1 = 57;                    // its ＣＰＵ: three cells of 14 pixels
-const int kScoreComboTop = 215;                        // score.dat's 最大コンボ数 row
-const int kComboX0 = 43, kComboX1 = 86;                // its コンボ: three cells (ボ's mark to 85)
-const int kOffX = 128, kOnX = 173;                     // the values: two cells each, where
-const int kOffSprite = 112, kOnSprite = 160, kSprite = 48; // EFFECT's are, and their sprites
+const char kDefaultServer[] = "128.199.38.97:10800"; // EfzRevival.ini as Revival ships it
 
-// The values' glyphs: なし and あり, 14 x 14 cells of coverage (hex digits, '.' none) on the
-// row's line, rendered from Droid Sans Fallback at 12 pixels (Apache License 2.0,
-// docs/third-party.md).
-const char* const kGlyphs[4][kRow] = {
-    { // な
-        "..............",
-        "..............",
-        "....14........",
-        "....5b..1.....",
-        "..59cdb77e6...",
-        "..47f742.3cb..",
-        "...4d...46.4..",
-        "...98...7a....",
-        "...f2...6a....",
-        "..6c.4879b....",
-        "..c43e78cfb3..",
-        "....3e55c99e1.",
-        ".....6bc8.....",
-        "..............",
-    },
-    { // し
-        "..............",
-        "..............",
-        "....41........",
-        "....e3........",
-        "....e3........",
-        "....f2........",
-        "....f1........",
-        "....f1.....1..",
-        "....f.....6b..",
-        "....f.....c6..",
-        "....e3...8e...",
-        "....5e99cd2...",
-        ".....2664.....",
-        "..............",
-    },
-    { // あ
-        "..............",
-        "..............",
-        ".....22.......",
-        ".....97..11...",
-        "..4ffffffeb...",
-        ".....c4.4.....",
-        "....1dddf7....",
-        "...5ef6aaad1..",
-        "..3e2c3e1.a8..",
-        "..96.ba9..7b..",
-        "..a5.bd...c7..",
-        "..4ecc158ea...",
-        "...23..982....",
-        "..............",
-    },
-    { // り
-        "..............",
-        "..............",
-        "..............",
-        "...47..6fd1...",
-        "...7a..b2b6...",
-        "...98....89...",
-        "...a7....7a...",
-        "...a7....89...",
-        "...97....a7...",
-        "...86....e4...",
-        "........8d....",
-        ".....27dd2....",
-        ".....2a6......",
-        "..............",
-    },
+// options.ini's settings.
+struct Settings {
+    bool revival = true;
+    bool practice = true;
+    bool replay = true;
+    bool inputs = true;
+    bool cpuRecords = true; // the fight records of the modes but VS HUMAN
+    std::string server; // the hole-punching server last on, while it is off
 };
-
-IDirectDrawSurface* g_row; // kWidth x 2 rows: the row plain, then highlighted (bar and letters)
-bool g_tried = false;
-bool g_letters = false;    // the letters made from the pictures (else written over: Fallback)
-
-// The row as drawn last when its letters couldn't be made: what DrawOptions writes.
-struct Fallback {
-    Uint64 at = 0; // SDL_GetTicks when drawn
-    int y = 0;
-    bool selected = false, on = false;
-} g_fallback;
-
-BYTE At(IDirectDrawSurface* s, int x, int y)
-{
-    return ((BYTE*)s->pixels)[y * s->pitch + x];
-}
-
-BYTE& Out(int x, int y)
-{
-    return ((BYTE*)g_row->pixels)[y * g_row->pitch + x];
-}
-
-// Runs of columns in [x0, x1) of rows [y0, y0 + kRow) with a pixel neither `key` nor `bar`.
-std::vector<std::pair<int, int>> Letters(IDirectDrawSurface* s, int x0, int x1, int y0, BYTE key,
-                                         BYTE bar)
-{
-    std::vector<std::pair<int, int>> out;
-    int start = -1;
-    for (int x = x0; x <= x1; x++) {
-        bool ink = false;
-        for (int y = y0; x < x1 && y < y0 + kRow && !ink; y++) {
-            BYTE v = At(s, x, y);
-            ink = v != key && v != bar;
-        }
-        if (ink && start < 0)
-            start = x;
-        if (!ink && start >= 0) {
-            out.push_back({start, x});
-            start = -1;
-        }
-    }
-    return out;
-}
-
-bool Build(CGraphics* graphics, IDirectDrawSurface* menu, IDirectDrawSurface* score, BYTE key)
-{
-    if (!menu || menu->width < kWidth || menu->height < kWhiteTop + 8 * kPitch)
-        return false;
-    g_row = new IDirectDrawSurface(kWidth, 2 * kRow);
-    // The bar: a row's, its letters taken out (the bar's colour where they were).
-    const int plain = kGreyTop + kBarItem * kPitch, high = kWhiteTop + kBarItem * kPitch;
-    const BYTE bar = At(menu, kWidth - 1, high + kRow / 2);
-    for (int y = 0; y < kRow; y++) {
-        for (int x = 0; x < kWidth; x++) {
-            BYTE a = At(menu, x, plain + y), b = At(menu, x, high + y);
-            Out(x, y) = a == key ? key : bar;
-            Out(x, kRow + y) = b == key ? key : bar;
-        }
-    }
-    if (!score || score->width < kWidth || score->height < kScoreComboTop + kRow)
-        return true;
-    // The pictures are 4.02's: CPU LEVEL's label is ＣＰＵ and three cells on, 難易度; the
-    // record page's row is 最大コンボ数, コ and ン apart, ボ and 数 run together.
-    std::vector<std::pair<int, int>> cpu =
-        Letters(menu, 0, 112, kWhiteTop + kCpuLevelItem * kPitch, key, bar);
-    std::vector<std::pair<int, int>> combo = Letters(score, 0, 120, kScoreComboTop, key, bar);
-    bool expected = cpu.size() == 4 && cpu[0].first >= kCpuX0 && cpu[2].second <= kCpuX1 &&
-                    cpu[3].first >= kCpuX1 - 1 && combo.size() == 5 &&
-                    combo[2].first >= kComboX0 && combo[2].first <= kComboX0 + 4 &&
-                    combo[3].first >= kComboX0 + 14 && combo[3].first <= kComboX0 + 18 &&
-                    combo[4].first >= kComboX0 + 28 && combo[4].first <= kComboX0 + 32;
-    if (!expected) {
-        LogWarn("options", "the OPTIONS page's pictures aren't 4.02's (CPU LEVEL's label in %d "
-                           "pieces, the record page's 最大コンボ数 in %d): CPU COMBO is written "
-                           "over its row",
-                (int)cpu.size(), (int)combo.size());
-        return true;
-    }
-    // The page's two ramps: each colour of the highlighted letters, and the one the plain
-    // letters have in its place.
-    std::map<BYTE, std::map<BYTE, int>> pairs;
-    for (int item = 0; item < 8; item++) {
-        for (int y = 0; y < kRow; y++) {
-            for (int x = 0; x < 112; x++) {
-                BYTE w = At(menu, x, kWhiteTop + item * kPitch + y);
-                BYTE g = At(menu, x, kGreyTop + item * kPitch + y);
-                if (w != key && w != bar)
-                    pairs[w][g]++;
-            }
-        }
-    }
-    PALETTEENTRY palette[256];
-    memset(palette, 0, sizeof(palette));
-    graphics->LoadPaletteDat(palette, "system\\config_ob.dat", 0, kBase, 32);
-    auto bright = [&](BYTE c) {
-        return (palette[c].peRed + palette[c].peGreen + palette[c].peBlue) / 3;
-    };
-    std::map<BYTE, BYTE> grey; // highlighted colour -> plain
-    for (const auto& p : pairs) {
-        int most = 0;
-        for (const auto& g : p.second) {
-            if (g.second > most) {
-                most = g.second;
-                grey[p.first] = g.first;
-            }
-        }
-    }
-    auto toGrey = [&](BYTE w) {
-        if (w == key || w == bar)
-            return w;
-        auto it = grey.find(w);
-        if (it != grey.end())
-            return it->second;
-        BYTE nearest = bar; // a colour the letters don't have: the nearest that they do
-        for (const auto& g : grey) {
-            if (nearest == bar || abs(bright(g.first) - bright(w)) < abs(bright(nearest) - bright(w)))
-                nearest = g.first;
-        }
-        return nearest == bar ? w : grey[nearest];
-    };
-    BYTE level[16]; // a glyph's coverage -> the highlighted colour of that brightness
-    for (int l = 0; l < 16; l++) {
-        BYTE best = bar;
-        for (const auto& g : grey) {
-            if (best == bar || abs(bright(g.first) - l * 17) < abs(bright(best) - l * 17))
-                best = g.first;
-        }
-        level[l] = best;
-    }
-    for (int y = 0; y < kRow; y++) {
-        const int row = kWhiteTop + kCpuLevelItem * kPitch + y;
-        for (int x = kCpuX0; x < kCpuX1; x++) {
-            BYTE w = At(menu, x, row);
-            if (w != key && w != bar) {
-                Out(x, kRow + y) = w;
-                Out(x, y) = At(menu, x, kGreyTop + kCpuLevelItem * kPitch + y);
-            }
-        }
-        for (int x = kComboX0; x < kComboX1; x++) {
-            BYTE w = At(score, x, kScoreComboTop + y);
-            if (w != key && w != bar) {
-                Out(x - kComboX0 + kCpuX1, kRow + y) = w;
-                Out(x - kComboX0 + kCpuX1, y) = toGrey(w);
-            }
-        }
-        for (int g = 0; g < 4; g++) {
-            int at = (g < 2 ? kOffX : kOnX) + (g % 2) * kRow;
-            for (int x = 0; x < kRow; x++) {
-                char c = kGlyphs[g][y][x];
-                int l = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 0;
-                if (l > 0) {
-                    Out(at + x, kRow + y) = level[l];
-                    Out(at + x, y) = toGrey(level[l]);
-                }
-            }
-        }
-    }
-    g_letters = true;
-    return true;
-}
-
-void DrawRow(CGraphics* graphics, IDirectDrawSurface* menu, IDirectDrawSurface* score, BYTE key,
-             int y, bool selected, bool on)
-{
-    if (!g_tried) {
-        g_tried = true;
-        if (!Build(graphics, menu, score, key)) {
-            LogWarn("options", "the OPTIONS page's pictures have no row to make CPU COMBO's from");
-            g_row = nullptr;
-        }
-    }
-    if (g_row) {
-        graphics->Blit(MakeRect(0, y, kWidth, kRow), g_row, MakeRect(0, 0, kWidth, kRow), key, 0);
-        if (selected && g_letters)
-            graphics->Blit(MakeRect(0, y, 112, kRow), g_row, MakeRect(0, kRow, 112, kRow), key, 0);
-        int sprite = on ? kOnSprite : kOffSprite;
-        if (g_letters)
-            graphics->Blit(MakeRect(sprite, y, kSprite, kRow), g_row,
-                           MakeRect(sprite, kRow, kSprite, kRow), key, 0);
-    }
-    if (!g_letters) {
-        g_fallback.at = SDL_GetTicks();
-        g_fallback.y = y;
-        g_fallback.selected = selected;
-        g_fallback.on = on;
-    }
-}
-
-// --- options.ini
+Settings g_set;
 
 void Save()
 {
@@ -308,7 +58,10 @@ void Save()
         LogWarn("options", "cannot write options.ini");
         return;
     }
-    fprintf(f, "cpu_combos=%d\n", CpuCombos() ? 1 : 0);
+    fprintf(f, "cpu_combos=%d\nrecord_cpu_fights=%d\nrevival=%d\npractice_tools=%d\n"
+               "replay_tools=%d\ninput_display=%d\nhole_punching_server=%s\n",
+            CpuCombos() ? 1 : 0, g_set.cpuRecords, g_set.revival, g_set.practice, g_set.replay,
+            g_set.inputs, g_set.server.c_str());
     fclose(f);
 }
 
@@ -317,7 +70,7 @@ void Load()
     FILE* f = OpenGameFile("options.ini", "rb");
     if (!f)
         return;
-    char line[256];
+    char line[512];
     while (fgets(line, sizeof(line), f)) {
         std::string s = line;
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
@@ -326,22 +79,381 @@ void Load()
         if (eq == std::string::npos)
             continue;
         std::string key = s.substr(0, eq), value = s.substr(eq + 1);
+        bool on = value == "1";
         if (key == "cpu_combos")
-            SetCpuCombos(value == "1");
+            SetCpuCombos(on);
+        else if (key == "record_cpu_fights")
+            g_set.cpuRecords = on;
+        else if (key == "revival")
+            g_set.revival = on;
+        else if (key == "practice_tools")
+            g_set.practice = on;
+        else if (key == "replay_tools")
+            g_set.replay = on;
+        else if (key == "input_display")
+            g_set.inputs = on;
+        else if (key == "hole_punching_server")
+            g_set.server = value;
     }
     fclose(f);
 }
 
-void Set(bool on)
+// --- The pages after the game's own
+
+struct Row {
+    std::string label;
+    // The choices, side by side as the game's page has them; none: an action (BACK).
+    std::vector<std::string> choices;
+    std::function<int()> chosen;     // the choice in force
+    std::function<void(int)> change; // by a step left (-1) or right, or A (+1)
+    std::function<bool()> enabled;   // null: always
+    std::string help;
+    bool coming = false;             // not built yet: shown, not changed
+};
+
+struct Page {
+    std::string tab;
+    std::vector<Row> rows;
+    int cursor = 0;
+};
+
+std::vector<Page> g_pages; // pages 2 on
+int g_shown = -1;          // the page shown last, and when (SDL_GetTicks)
+Uint64 g_shownAt = 0;
+
+const revival::Config& Ini()
 {
-    SetCpuCombos(on);
-    Save();
-    LogInfo("options", "CPU COMBO %s", on ? "on" : "off");
+    return revival::GetConfig();
 }
 
-bool Get()
+void SetIni(const char* section, const char* key, const std::string& value)
 {
-    return CpuCombos();
+    revival::SetConfigValue(section, key, value);
+}
+
+void Toggle(bool* flag, const char* what)
+{
+    *flag = !*flag;
+    Save();
+    LogInfo("options", "%s %s", what, *flag ? "on" : "off");
+}
+
+// A setting that is on or off: OFF, ON, as the game's page has its two-way settings.
+Row Switch(const char* label, std::function<bool()> on, std::function<void()> flip,
+           std::function<bool()> enabled, const char* help)
+{
+    Row r;
+    r.label = label;
+    r.choices = {"OFF", "ON"};
+    r.chosen = [on] { return on() ? 1 : 0; };
+    r.change = [flip](int) { flip(); };
+    r.enabled = std::move(enabled);
+    r.help = help;
+    return r;
+}
+
+Row Coming(const char* label, const char* value, const char* help)
+{
+    Row r;
+    r.label = label;
+    r.choices = {value};
+    r.chosen = [] { return 0; };
+    r.help = help;
+    r.coming = true;
+    return r;
+}
+
+Row Back()
+{
+    Row r;
+    r.label = "BACK";
+    r.help = "Leave OPTIONS (B or Esc too).";
+    return r;
+}
+
+int Rollback()
+{
+    return std::min(abs(Ini().maxRollback), 9);
+}
+
+// The game's page has eight rows; these have seven at most, the eighth band the chosen
+// row's help.
+const int kRows = 7;
+
+void BuildPages()
+{
+    auto features = [] { return g_set.revival; };
+    Row rollback;
+    rollback.label = "MAX ROLLBACK";
+    for (int n = 0; n <= 9; n++)
+        rollback.choices.push_back(std::to_string(n));
+    rollback.chosen = Rollback;
+    rollback.change = [](int d) {
+        int n = Rollback() + d;
+        n = n < 0 ? 9 : n > 9 ? 0 : n;
+        SetIni("Network", "MaxRollback", std::to_string(n));
+    };
+    rollback.help = "Netplay: the most frames run again when the other side's input comes late "
+                    "(Revival's 4). More: less input delay, more rollback seen. EfzRevival.ini.";
+
+    Page revivalPage;
+    revivalPage.tab = "REVIVAL";
+    revivalPage.rows = {
+        Switch("REVIVAL FEATURES", [] { return g_set.revival; },
+               [] {
+                   Toggle(&g_set.revival, "EfzRevival's features offline");
+                   revival::ApplyMusicSettings();
+               },
+               nullptr,
+               "EfzRevival's tools and music offline. OFF: the game offline is the original's "
+               "(netplay is Revival's either way). options.ini."),
+        Switch("PRACTICE TOOLS", [] { return g_set.practice; },
+               [] { Toggle(&g_set.practice, "the practice tools"); }, features,
+               "VS PLAYER and PRACTICE: pause, frame step, save and load, boxes, the dummy's "
+               "recording and replay, game speed (EfzRevival.ini's keys). options.ini."),
+        Switch("REPLAY TOOLS", [] { return g_set.replay; },
+               [] { Toggle(&g_set.replay, "the replay tools"); }, features,
+               "REPLAY: pause, step, seek, speed, boxes; Revival's replays played from their "
+               "own inputs, a character taken over. options.ini."),
+        Switch("INPUT DISPLAY", [] { return g_set.inputs; },
+               [] { Toggle(&g_set.inputs, "the input display"); }, features,
+               "The last inputs on screen with the practice and replay tools. options.ini."),
+        Switch("MUSIC", [] { return !Ini().muteBGM; },
+               [] {
+                   SetIni("Global", "MuteBGM", Ini().muteBGM ? "0" : "1");
+                   revival::ApplyMusicSettings();
+               },
+               features,
+               "The music (EfzRevival.ini's MuteBGM; ToggleBGM, F12, switches it anywhere). "
+               "Its BGMFolder plays in place of the game's."),
+        Back(),
+    };
+
+    Page netplayPage;
+    netplayPage.tab = "NETPLAY";
+    netplayPage.rows = {
+        Switch("HOLE PUNCHING", [] { return !Ini().holePunchingServer.empty(); },
+               [] {
+                   std::string server = Ini().holePunchingServer;
+                   if (!server.empty()) {
+                       g_set.server = server;
+                       Save();
+                       SetIni("Network", "HolePunchingServer", "None");
+                   } else {
+                       SetIni("Network", "HolePunchingServer",
+                              g_set.server.empty() ? std::string(kDefaultServer) : g_set.server);
+                   }
+               },
+               nullptr, ""), // (its help names the server: DrawPage)
+        rollback,
+        Switch("PRACTICE KEYS ONLINE", [] { return Ini().allowPracticeKeys; },
+               [] { SetIni("Network", "AllowPracticeKeys", Ini().allowPracticeKeys ? "0" : "1"); },
+               nullptr,
+               "Netplay: F4 and F5 in a fight, when both sides allow them. EfzRevival.ini."),
+        Switch("WINS ONLINE", [] { return Ini().displayScore; },
+               [] { SetIni("Network", "DisplayScore", Ini().displayScore ? "0" : "1"); },
+               nullptr, "Netplay: both players' wins at the top of the screen. EfzRevival.ini."),
+        Switch("SAVE EVERY REPLAY", [] { return Ini().saveAllReplays; },
+               [] { SetIni("Network", "SaveAllReplays", Ini().saveAllReplays ? "0" : "1"); },
+               nullptr,
+               "Netplay: every match's replay saved. OFF: only when S is pressed on character "
+               "select or the results. EfzRevival.ini."),
+        Switch("BATTLE LOG", [] { return Ini().saveBattleLog; },
+               [] { SetIni("Network", "SaveBattleLog", Ini().saveBattleLog ? "0" : "1"); },
+               nullptr, "Netplay: each game's result in BattleLog.txt. EfzRevival.ini."),
+        Back(),
+    };
+
+    Page nativePage;
+    nativePage.tab = "NATIVE";
+    nativePage.rows = {
+        Switch("CPU COMBO", CpuCombos,
+               [] {
+                   SetCpuCombos(!CpuCombos());
+                   Save();
+                   LogInfo("options", "CPU COMBO %s", CpuCombos() ? "on" : "off");
+               },
+               nullptr,
+               "ARCADE and VS CPU: the CPU plays its combos from its character's file in "
+               "agents/cpu, at its level's share of the best. options.ini."),
+        Switch("RECORD CPU FIGHTS", [] { return g_set.cpuRecords; },
+               [] { Toggle(&g_set.cpuRecords, "the records of the fights but VS HUMAN's"); },
+               nullptr,
+               "The fight records (logs, the REPLAY menu's) of ARCADE, VS CPU, PRACTICE, the "
+               "demo and the replays played. OFF: only VS HUMAN's fights are recorded, a "
+               "person's or an agent's. options.ini."),
+        Coming("LANGUAGE", "JAPANESE", "The game's text in another language: to come."),
+        Coming("RESOLUTION", "640 X 480",
+               "The picture's size: to come (the window scales it now; Alt+Enter, F11: full "
+               "screen)."),
+        Coming("HD MODE", "OFF", "Higher-resolution pictures: to come."),
+        Back(),
+    };
+    g_pages = {revivalPage, netplayPage, nativePage};
+    for (const Page& p : g_pages) {
+        if ((int)p.rows.size() > kRows)
+            LogError("options", "OPTIONS' %s page has %d rows, %d fit: the rest aren't shown",
+                     p.tab.c_str(), (int)p.rows.size(), kRows);
+    }
+}
+
+int Pages()
+{
+    return 1 + (int)g_pages.size();
+}
+
+void Shown(int page)
+{
+    g_shown = page;
+    g_shownAt = SDL_GetTicks();
+}
+
+bool Usable(const Row& r)
+{
+    return r.change && !r.coming && (!r.enabled || r.enabled());
+}
+
+int Update(int page, int, int dx, int dy, bool a, bool b)
+{
+    if (page < 1 || page > (int)g_pages.size())
+        return kOptionsNothing;
+    Page& p = g_pages[page - 1];
+    if (b)
+        return kOptionsBack;
+    int n = (int)p.rows.size();
+    if (dy != 0) {
+        p.cursor = (p.cursor + dy + n) % n;
+        return kOptionsMoved;
+    }
+    const Row& r = p.rows[p.cursor];
+    if (r.choices.empty() && a)
+        return kOptionsBack;
+    if ((dx != 0 || a) && Usable(r)) {
+        r.change(dx != 0 ? dx : 1);
+        return kOptionsChanged;
+    }
+    return kOptionsNothing;
+}
+
+// --- Drawing: the game's own page as it looks (src/scene6.cpp, system\config_ob), in SDL's
+// 8x8 font over the 640x480 window, twice the game's 320x240. The page's background and
+// title are the game's (CScene6::Draw); over them a black band a row, 28 high every 36
+// from y 190, the label in the picture's grey and white on the row chosen, the setting's
+// choices side by side, the one in force white.
+
+struct Color {
+    Uint8 r, g, b, a;
+};
+const Color kWhite = {255, 255, 255, 255};
+const Color kGrey = {102, 102, 102, 255};  // config_ob's letters, not chosen
+const Color kDim = {51, 51, 51, 255};      // a row that can't be changed
+const Color kLight = {153, 153, 153, 255}; // the help, the keys
+const Color kBlack = {0, 0, 0, 255};
+
+const float kBandTop = 190, kBandPitch = 36, kBandHeight = 28;
+const float kLabelX = 36;   // config_ob's letters begin at x 18
+const float kChoicesX = 384; // past the longest label
+
+void Text(SDL_Renderer* r, float x, float y, const std::string& s, float scale, Color c)
+{
+    SDL_SetRenderScale(r, scale, scale);
+    SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
+    SDL_RenderDebugText(r, x / scale, y / scale, s.c_str());
+    SDL_SetRenderScale(r, 1, 1);
+}
+
+float Width(const std::string& s, float scale)
+{
+    return (float)s.size() * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * scale;
+}
+
+void Box(SDL_Renderer* r, float x, float y, float w, float h, Color c)
+{
+    SDL_FRect rect = {x, y, w, h};
+    SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
+    SDL_RenderFillRect(r, &rect);
+}
+
+std::vector<std::string> Wrap(const std::string& text, size_t per)
+{
+    std::vector<std::string> lines;
+    std::string rest = text;
+    while (rest.size() > per) {
+        size_t cut = rest.rfind(' ', per);
+        if (cut == std::string::npos || cut == 0)
+            cut = per;
+        lines.push_back(rest.substr(0, cut));
+        rest = rest.substr(cut + (rest[cut] == ' ' ? 1 : 0));
+    }
+    lines.push_back(rest);
+    return lines;
+}
+
+// The title's bar (black, the game's ゲーム設定 in the middle): how to turn the page on the
+// left, the pages on the right (their names alone: numbered, four don't fit beside the
+// title), the one shown in white.
+void DrawTabs(SDL_Renderer* r, int page)
+{
+    std::vector<std::string> tabs = {"GAME"};
+    for (const Page& p : g_pages)
+        tabs.push_back(p.tab);
+    float x = 632;
+    for (int i = (int)tabs.size() - 1; i >= 0; i--) {
+        const std::string& t = tabs[i];
+        x -= Width(t, 1) + (i + 1 < (int)tabs.size() ? 14 : 0);
+        Text(r, x, 9, t, 1, i == page ? kWhite : kGrey);
+        if (i == page)
+            Box(r, x, 20, Width(t, 1), 1, kWhite);
+    }
+    Text(r, 8, 9, "TAB, C: NEXT PAGE", 1, kGrey);
+    Text(r, 8, 22, "D: PAGE BEFORE", 1, kGrey);
+}
+
+void DrawPage(SDL_Renderer* r, const Page& p)
+{
+    for (int i = 0; i < kRows && i < (int)p.rows.size(); i++) {
+        const Row& row = p.rows[i];
+        float y = kBandTop + kBandPitch * i;
+        Box(r, 0, y, 640, kBandHeight, kBlack);
+        bool at = i == p.cursor;
+        bool usable = row.choices.empty() || Usable(row);
+        float ty = y + (kBandHeight - 16) / 2;
+        Text(r, kLabelX, ty, row.label, 2, at ? (usable ? kWhite : kLight) : usable ? kGrey : kDim);
+        if (row.coming)
+            Text(r, kLabelX + Width(row.label, 2) + 10, ty + 5, "(TO COME)", 1,
+                 at ? kGrey : kDim);
+        int chosen = row.chosen ? row.chosen() : -1;
+        // Choices: OFF, ON as far apart as the game's; ten digits closer.
+        float gap = row.choices.size() > 4 ? 8 : 32;
+        float x = kChoicesX;
+        for (int c = 0; c < (int)row.choices.size(); c++) {
+            Color color = c == chosen ? (usable ? kWhite : kGrey) : usable ? kGrey : kDim;
+            Text(r, x, ty, row.choices[c], 2, color);
+            x += Width(row.choices[c], 2) + gap;
+        }
+    }
+
+    // The eighth band: what the row chosen does.
+    const Row& sel = p.rows[p.cursor];
+    std::string help = sel.help;
+    if (sel.label == "HOLE PUNCHING") {
+        std::string server = Ini().holePunchingServer;
+        help = "Netplay: a host behind a router, no port forwarded, is joined through a "
+               "hole-punching server: " +
+               (server.empty() ? std::string("none (EfzRevival.ini: HolePunchingServer = None)")
+                               : server + " (EfzRevival.ini).");
+    }
+    if (sel.enabled && !sel.enabled())
+        help = "(REVIVAL FEATURES is off.) " + help;
+    float y = kBandTop + kBandPitch * kRows;
+    Box(r, 0, y, 640, kBandHeight, kBlack);
+    std::vector<std::string> lines = Wrap(help, (size_t)((640 - 2 * kLabelX) / 8));
+    float pitch = lines.size() > 2 ? 9 : 11;
+    float ly = y + (kBandHeight - (pitch * (lines.size() - 1) + 8)) / 2;
+    for (const std::string& line : lines) {
+        Text(r, kLabelX, ly, line, 1, kLight);
+        ly += pitch;
+    }
 }
 
 } // namespace
@@ -349,26 +461,52 @@ bool Get()
 void InitOptions()
 {
     Load();
-    g_options.drawCpuCombo = DrawRow;
-    g_options.cpuCombo = Get;
-    g_options.setCpuCombo = Set;
-    LogInfo("options", "options.ini: CPU COMBO %s", CpuCombos() ? "on" : "off");
+    BuildPages();
+    g_options.pages = Pages;
+    g_options.shown = Shown;
+    g_options.update = Update;
+    LogInfo("options", "options.ini: CPU COMBO %s, RECORD CPU FIGHTS %s, EfzRevival's "
+                       "features %s (practice %s, replay %s, input display %s)",
+            CpuCombos() ? "on" : "off", g_set.cpuRecords ? "on" : "off",
+            g_set.revival ? "on" : "off",
+            g_set.practice ? "on" : "off", g_set.replay ? "on" : "off",
+            g_set.inputs ? "on" : "off");
 }
 
 void DrawOptions(SDL_Renderer* r)
 {
-    if (g_letters || SDL_GetTicks() - g_fallback.at > 100 || *Objects().scene != 6)
+    // While the page is drawn (not its fades, nor the record and gallery pages).
+    if (g_shown < 0 || SDL_GetTicks() - g_shownAt > 100 || *Objects().scene != 6)
         return;
-    // The row's text in SDL's font over the 640 x 480 screen (the page is 320 x 240).
-    auto text = [&](float x, const char* s, bool bright) {
-        SDL_SetRenderDrawColor(r, bright ? 255 : 150, bright ? 255 : 150, bright ? 255 : 150, 255);
-        SDL_SetRenderScale(r, 2, 2);
-        SDL_RenderDebugText(r, x / 2, (float)(g_fallback.y * 2 + 6) / 2, s);
-        SDL_SetRenderScale(r, 1, 1);
-    };
-    text(32, "CPU COMBO", g_fallback.selected);
-    text(2 * kOffX, "OFF", !g_fallback.on);
-    text(2 * kOnX, "ON", g_fallback.on);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    DrawTabs(r, g_shown);
+    if (g_shown >= 1 && g_shown <= (int)g_pages.size())
+        DrawPage(r, g_pages[g_shown - 1]);
+}
+
+bool RevivalFeatures()
+{
+    return g_set.revival;
+}
+
+bool PracticeTools()
+{
+    return g_set.revival && g_set.practice;
+}
+
+bool ReplayTools()
+{
+    return g_set.revival && g_set.replay;
+}
+
+bool InputDisplay()
+{
+    return g_set.inputs;
+}
+
+bool RecordCpuFights()
+{
+    return g_set.cpuRecords;
 }
 
 } // namespace efz

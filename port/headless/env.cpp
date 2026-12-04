@@ -1577,6 +1577,12 @@ uint8_t efz_env_agent_step(EfzAgent* a, const float* view, int32_t actionable, i
     return a->player->Step(view, actionable != 0, deterministic != 0);
 }
 
+void efz_env_agent_played(EfzAgent* a, uint8_t controls)
+{
+    if (a)
+        a->player->Played(controls);
+}
+
 int32_t efz_env_agent_attach(EfzAgent* a, EfzEnv* env, int32_t index, int32_t side, uint64_t seed)
 {
     if (!a)
@@ -1603,6 +1609,8 @@ int32_t efz_env_agent_attach(EfzAgent* a, EfzEnv* env, int32_t index, int32_t si
     }
     if (!a->policy.mix.Empty() || !a->policy.press.Empty() || a->policy.air.on) {
         a->mix.reset(new agent::MixPlanner(&a->policy, a->world.get(), seed + 2));
+        if (a->planBudget > 0 && a->policy.delay > 0) // (a routes' plan has `delay` frames)
+            a->mix->SetBudget((double)a->planBudget / a->policy.delay, a->planOwn);
         a->player->SetMix(a->mix.get(), side, -1);
     }
     if (a->policy.risk.on)
@@ -1634,6 +1642,8 @@ int32_t efz_env_agent_plan_budget(EfzAgent* a, int32_t cost, int32_t settle, int
     a->planSettle = settle != 0;
     if (a->planner)
         a->planner->SetBudget(cost, own);
+    if (a->mix) // the okizeme's plans too, by the frames each has: cost / delay a frame
+        a->mix->SetBudget(a->policy.delay > 0 ? (double)cost / a->policy.delay : 0, own);
     a->player->SetSettle(a->planSettle);
     return 0;
 }
@@ -1653,12 +1663,22 @@ void efz_env_agent_rise_stats(const EfzAgent* a, int32_t* stats)
     if (!a || !stats)
         return;
     const agent::RiseStats& r = a->player->Rising();
-    int32_t v[15] = {r.knockdowns, r.met, r.guarded, r.steps, r.stood,
+    int32_t v[16] = {r.knockdowns, r.met, r.guarded, r.steps, r.stood,
                       (int32_t)(a->player->RiseChance() * 1000 + 0.5),
                       (int32_t)lround(a->player->RiseSeen() * 100),
                       (int32_t)lround(a->player->RiseOn() * 100), r.landed, r.recoils,
                       r.recoilSteps, r.recoilCleared, r.recoilAnswered,
-                      (int32_t)(a->player->RecoilChance() * 1000 + 0.5), r.recoilPunished};
+                      (int32_t)(a->player->RecoilChance() * 1000 + 0.5), r.recoilPunished, r.held};
+    memcpy(stats, v, sizeof(v));
+}
+
+void efz_env_agent_press_stats(const EfzAgent* a, int32_t* stats)
+{
+    if (!a || !stats)
+        return;
+    const agent::RiseStats& r = a->player->Rising();
+    int32_t v[8] = {r.strings, r.stringsHeld, r.pressSteps, r.exits, r.exitsCaught,
+                    (int32_t)(a->player->PressChance() * 1000 + 0.5), r.exitsWon, r.holdsOpened};
     memcpy(stats, v, sizeof(v));
 }
 

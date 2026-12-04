@@ -216,6 +216,7 @@ def _bind(lib):
     }
     # (a library built before the planned okizeme has none of these)
     newer = {
+        'efz_env_agent_played': (None, [P, ctypes.c_uint8]),
         'efz_env_agent_oki_entries': (ctypes.c_int32, [P]),
         'efz_env_agent_oki_plan': (ctypes.c_int32, [P, P, ctypes.c_int32, ctypes.c_int32, P,
                                                     ctypes.c_int32, P, ctypes.c_uint8,
@@ -236,6 +237,7 @@ def _bind(lib):
                                                       ctypes.c_int32, ctypes.POINTER(OkiPlan)]),
         'efz_env_agent_air_stats': (None, [P, P]),
         'efz_env_agent_rise_stats': (None, [P, P]),
+        'efz_env_agent_press_stats': (None, [P, P]),
         'efz_env_agent_next_match': (None, [P]),
         'efz_env_agent_risk_stats': (None, [P, P]),
         'efz_env_agent_modules': (ctypes.c_int32, [P, ctypes.c_char_p, ctypes.c_size_t]),

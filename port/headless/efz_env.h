@@ -319,6 +319,8 @@ EFZ_ENV_API void efz_env_agent_log_probs(const EfzAgent* agent, const float* vie
 EFZ_ENV_API void efz_env_agent_reset(EfzAgent* agent, uint64_t seed);
 EFZ_ENV_API uint8_t efz_env_agent_step(EfzAgent* agent, const float* view, int32_t actionable,
                                    int32_t deterministic);
+/* After step, record the relative control byte actually played by an external controller. */
+EFZ_ENV_API void efz_env_agent_played(EfzAgent* agent, uint8_t controls);
 /* The action of its last decision; -1 before the first. */
 EFZ_ENV_API int32_t efz_env_agent_last_action(const EfzAgent* agent);
 
@@ -439,7 +441,7 @@ EFZ_ENV_API int32_t efz_env_agent_risk_starts(EfzAgent* agent, EfzEnv* env, int3
  * from match to match kept (its counts of the opponent, its risings' counts, older),
  * where efz_env_agent_reset on a detached agent starts it afresh. */
 EFZ_ENV_API void efz_env_agent_next_match(EfzAgent* agent);
-/* An agent's risings (15; the module rise:1): the knockdowns it saw, those the attacker
+/* An agent's risings (16; the module rise:1): the knockdowns it saw, those the attacker
  * was on, of them the ones guarded through, the steps it held a guard for, of them
  * standing, the probability the next such rising is guarded through, in thousandths; and
  * what that is read from, in hundredths: the risings it saw, and of them those at which
@@ -448,8 +450,15 @@ EFZ_ENV_API void efz_env_agent_next_match(EfzAgent* agent);
  * it saw recoil-guarded, the steps it answered them with a guard (rise_recoil), and the
  * presses that took a kept chain's place (rise_recoil_clear); of the recoil guards
  * seen those it answered, and the probability the next is, in thousandths; its own
- * recoil guards followed by its punish (rise_recoil_punish). */
+ * recoil guards followed by its punish (rise_recoil_punish); the steps guarded on
+ * after it saw itself up (rise_hold). */
 EFZ_ENV_API void efz_env_agent_rise_stats(const EfzAgent* agent, int32_t* stats);
+/* Its guard under pressure (rise_press), 8 numbers: the strings it saw (a guard of its
+ * own touched), those held (guarded on), the steps guarded on, the exits it saw out of
+ * strings not held, of them the ones caught, the probability the next string is held,
+ * in thousandths, the exits that won (the opponent hit first), and the held strings it
+ * was hit or thrown in. */
+EFZ_ENV_API void efz_env_agent_press_stats(const EfzAgent* agent, int32_t* stats);
 /* The agent plays player `side` of environment `index` as it plays in the game: its
  * combos' routes and its okizeme planned on copies of that environment (what the file
  * has of them), every plan worked to its end on the step that needs it (the game's
@@ -475,7 +484,11 @@ EFZ_ENV_API void efz_env_agent_stats(const EfzAgent* agent, int32_t* stats);
  * November). The user's machine in the sessions of 16-19 November: about 7,700 (26% of
  * the plans late at own 27). efz_env_agent_stats's last two (of 24) count them: the
  * plans dropped as late, and those settled. For an agent with routes, attached or not
- * (efz_env_agent_plan's one plan takes it too). -1 without routes. */
+ * (efz_env_agent_plan's one plan takes it too). -1 without routes. An attached agent's
+ * okizeme plans are limited the same way, to cost / delay a frame each has before it is
+ * due (a routes' plan has `delay` frames; the tester's machine on 28-29 November: about
+ * 3,500, three routes' plans in four not done); one not done is dropped as late, or with
+ * okiplan:4's settings drawn from the options played by then. */
 EFZ_ENV_API int32_t efz_env_agent_plan_budget(EfzAgent* agent, int32_t cost, int32_t settle,
                                               int32_t own);
 /* The agent's counts of its opponent (port/agent/mix.h's Counts, efz_env.memory's): mode 0

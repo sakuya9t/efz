@@ -82,6 +82,50 @@ DRILLS = {
                "(league_combos.py: people's routes for its character through the game's "
                "planner, a route from the step after its hit, its model 11 steps late), so "
                "that a hit costs the agent what its own costs them"),
+    'planners': (ELEVEN, 'file=exploiter18/planners.efzagent',
+                 "the same with their characters' planned okizeme and pressure too "
+                 "(league_combos.py files --oki --press: people's okizeme and follow-ups to a "
+                 "guard for its character, the agent's own planners' settings): the areas "
+                 "where the league varied a third as much as people do"),
+    'press': (FIVE, 'file=exploiter18/combos.efzagent;press=1,throw=0.5',
+              "the opponents with their characters' combos that press (advantages.py's "
+              "press: they go in on the agent, chain their normals on its guard and stay on "
+              "it) and throw: what the league's own play does a third as often as a person"),
+    'objects': (['sayuri', 'kano', 'ikumi', 'nanase', 'makoto', 'mizukab'],
+                'file=exploiter18/combos.efzagent;object=1,press=1,throw=0.5',
+                "the same of those with a move that leaves an object out (advantages.py's "
+                "object): they put one out on the agent's knockdown and from afar, and go in "
+                "behind it"),
+    'antiair': (FIVE, 'file=exploiter18/combos.efzagent;antiair=1',
+                "the opponents with their characters' combos that anti-air (advantages.py's "
+                "antiair: at each jump of the agent's at them, the move that hits a jump-in "
+                "first from where it is): what a jump costs against a person"),
+    'gaps': (FIVE, 'file=exploiter18/combos.efzagent;gap=0.6,mash=0.15,escape=1,rg=0.3,'
+                   'reversal=0.8,tech=1,techsafe=1,techhit=1',
+             "the agent's own pressure (the user's, 22 November: to handle pressure it has to "
+             "know how to pressure, in the corners above all): the opponents with their "
+             "characters' combos that press their fastest normal into the gaps of its "
+             "pressure (advantages.py's gap: a reset, a slow move's start, a recovery; and "
+             "mash, blind, now and then), jump out of a corner when they are free there, "
+             "guard by recoil and rise with an invincible move: what a string with a gap and "
+             "a corner that does not hold cost against a person"),
+    'stays': (FIVE, 'file=exploiter18/combos.efzagent;gap=0.6,mash=0.15,escape=0.1,rg=0.3,'
+                    'reversal=0.8,tech=1,techsafe=1,techhit=1',
+              "gaps' opponents that leave a corner as often as people do: a cornered player "
+              "who comes free out of a guard jumps 8% of the time and guards on 70%, at a "
+              "rise 11% and 54% (people's replays, 22 November), where gaps' jump out "
+              "every time and its corner rows measure the script; here the opponent stays, "
+              "and what the agent's pressure does with a guard that holds is counted"),
+    'risers': (['kano', 'mishio', 'sayuri', 'ikumi', 'mizukab', 'nayukib', 'nanase', 'kaori'],
+               'file=exploiter18/combos.efzagent;wake=0.11,blind=1,wbutton=0.18,wjump=0.065,'
+               'patient=0.8,sight=14,fuzzy=0.45,tech=1,techsafe=1,techhit=1',
+               "the agent's okizeme against risers as people are (advantages.py's wbutton, "
+               "wjump, sight, fuzzy): on a rising they reverse 11% of the time, press a button "
+               "18%, jump 6.5% and otherwise guard by what they saw 14 steps ago, standing "
+               "under an agent in the air, 45% of those guards holding an empty jump's low; "
+               "and they recover in the air out of combos, so that the knockdowns are as few "
+               "as against the tester (1.5 a minute, 38% of the bigger combos' ends). The "
+               "league's own risers answer an okizeme with a move, where people guard"),
 }
 
 # (name, drill, path, better: +1 more is better or -1, what). The path is into the
@@ -147,7 +191,65 @@ MEASURES = [
     ('combos: net', 'combos', ('side', 'net_ledger', 'net'), +1, 'HP ahead a minute there'),
     ('combos: their combo HP', 'combos', ('other', 'combo_damage'), -1, "HP a combo of the opponents'"),
     ('combos: its combo HP', 'combos', ('side', 'combo_damage'), +1, 'HP a combo of its own there'),
+    ('press: wins', 'press', ('win',), +1, 'matches won against the opponents that press'),
+    ('press: own HP lost', 'press', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('press: under pressure', 'press', ('side', 'net_ledger', 'its pressure', 'net'), +1,
+     'HP a minute net under their pressure there'),
+    ('objects: wins', 'objects', ('win',), +1, 'matches won against the opponents that put objects out and press'),
+    ('objects: own HP lost', 'objects', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('antiair: wins', 'antiair', ('win',), +1, 'matches won against the opponents that anti-air'),
+    ('antiair: own HP lost', 'antiair', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('antiair: by air', 'antiair', ('side', 'net_ledger', 'I came by air', 'net'), +1,
+     'HP a minute net where it came by air there'),
+    ('gaps: wins', 'gaps', ('win',), +1, 'matches won against the opponents that press back in a gap and leave a corner'),
+    ('gaps: own HP lost', 'gaps', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('gaps: its pressure', 'gaps', ('side', 'net_ledger', 'my pressure', 'net'), +1,
+     'HP a minute net out of its own pressure there'),
+    ('gaps: strings', 'gaps', ('side', 'pressure', 'strings_per_min'), +1, 'its strings a minute there'),
+    ('gaps: opened', 'gaps', ('side', 'pressure', 'next', 'hit'), +1,
+     'after a move of its that was guarded, the share in which the next thing is its hit'),
+    ('gaps: got away', 'gaps', ('side', 'pressure', 'escapes', 'move', 'escaped'), -1,
+     'moves pressed against its pressure that got away'),
+    ('gaps: corner left', 'gaps', ('side', 'corner', 'left'), -1, 'corner stays the opponent left on its own there'),
+    ('gaps: corner HP', 'gaps', ('side', 'corner', 'dealt'), +1, 'HP dealt a corner stay there'),
+    ('gaps: corner share', 'gaps', ('side', 'corner', 'share'), +1,
+     'the share of the match it has the opponent in a corner there'),
+    ('gaps: corner in a guard', 'gaps', ('side', 'corner', 'hold', 'guard'), +1,
+     'the share of a corner stay the opponent spends guarding there: pressure after the combo'),
+    ('gaps: corner air moves', 'gaps', ('side', 'corner', 'hold', 'air_moves'), -1,
+     'the share of its moves in a corner stay made in the air there'),
+    ('gaps: corner in a hit', 'gaps', ('side', 'corner', 'hold', 'hit'), +1,
+     'the share of a corner stay the opponent spends in a hit there'),
+    ('gaps: jumps out', 'gaps', ('side', 'corner', 'hold', 'jump', 'out'), -1,
+     "the opponent's jumps in a corner that took it out there"),
+    ('gaps: jumps caught', 'gaps', ('side', 'corner', 'hold', 'jump', 'caught'), +1,
+     "the opponent's jumps in a corner caught in the air there"),
+    ('stays: wins', 'stays', ('win',), +1, 'matches won against the opponents that press back in a gap and stay in a corner as people do'),
+    ('stays: own HP lost', 'stays', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('stays: its pressure', 'stays', ('side', 'net_ledger', 'my pressure', 'net'), +1,
+     'HP a minute net out of its own pressure there'),
+    ('stays: strings', 'stays', ('side', 'pressure', 'strings_per_min'), +1, 'its strings a minute there'),
+    ('stays: opened', 'stays', ('side', 'pressure', 'next', 'hit'), +1,
+     'after a move of its that was guarded, the share in which the next thing is its hit'),
+    ('stays: corner in a guard', 'stays', ('side', 'corner', 'hold', 'guard'), +1,
+     'the share of a corner stay the opponent spends guarding there: pressure after the combo'),
+    ('stays: corner HP', 'stays', ('side', 'corner', 'dealt'), +1, 'HP dealt a corner stay there'),
+    ('stays: corner seconds', 'stays', ('side', 'corner', 'seconds'), +1, 'seconds a corner stay lasts there'),
+    ('stays: corner left', 'stays', ('side', 'corner', 'left'), -1, 'corner stays the opponent left on its own there'),
+    ('stays: corner share', 'stays', ('side', 'corner', 'share'), +1,
+     'the share of the match it has the opponent in a corner there'),
+    ('stays: corner air moves', 'stays', ('side', 'corner', 'hold', 'air_moves'), -1,
+     'the share of its moves in a corner stay made in the air there'),
     ('okizeme net', 'reversal', ('side', 'net_ledger', 'my okizeme', 'net'), +1, 'HP a minute net on its okizeme against reversals'),
+    ('risers: wins', 'risers', ('win',), +1, 'matches won against risers as people are'),
+    ('risers: own HP lost', 'risers', ('self_hp_taken',), -1, 'the share of its HP lost a round there'),
+    ('risers: okizeme net', 'risers', ('side', 'net_ledger', 'my okizeme', 'net'), +1,
+     'HP a minute net on its okizeme there'),
+    ('risers: okizeme a minute', 'risers', ('side', 'okizeme', 'per_min'), +1, 'its knockdowns a minute there'),
+    ('risers: meaty', 'risers', ('side', 'okizeme', 'meaty'), +1,
+     'knockdowns with a move of its out as the opponent rose there'),
+    ('risers: hit first', 'risers', ('side', 'okizeme', 'result', 'attacker'), +1, 'knockdowns after which it hit first'),
+    ('risers: hit back', 'risers', ('side', 'okizeme', 'result', 'defender'), -1, 'knockdowns after which it was hit first'),
     ('punishes', 'reversal', ('side', 'faced_raw', 'punished'), +1, "the opponent's missed risky moves it punished"),
 ]
 
@@ -239,7 +341,8 @@ def fmt(v, se=None, pct=False):
 
 def is_share(path):
     return path[0] == 'script' or path[-1] in ('win', 'self_hp_taken', 'kept', 'turned', 'left', 'recovery', 'net', 'hit', 'fought_back',
-                        'punished') and 'net_ledger' not in path and path[-2:] != ('raw', 'net')
+                        'punished') and 'net_ledger' not in path and path[-2:] != ('raw', 'net') \
+        or path[-2:] in (('jump', 'out'), ('jump', 'caught'), ('hold', 'guard'), ('hold', 'air_moves'), ('corner', 'share'))
 
 
 def z(a, b):
@@ -274,7 +377,9 @@ def jobs(args):
                 if adv and adv.startswith('cpu-combos='):  # the CPU, the file's own combos
                     rest = f'--p2 {args.file} --p2-cpu-combos {adv.split("=")[1]} --chars ayu {o}'
                 elif adv and adv.startswith('file='):  # the opponent as an agent file of its own
-                    rest = f'--p2 {HERE}/{o}/{adv.split("=")[1]} --chars ayu {o}'
+                    name, _, habits = adv.partition('=')[2].partition(';')  # (;its habits on top)
+                    rest = (f'--p2 {HERE}/{o}/{name} --chars ayu {o}' +
+                            (f' --p2-advantage {habits}' if habits else ''))
                 else:
                     rest = (f'--p2 {HERE}/{o}/{EXPLOITER} --chars ayu {o}' +
                             (f' --p2-advantage {adv}' if adv else '') +

@@ -29,7 +29,7 @@ const int kOppCharacter = 66; // opp_character
 const struct {
     const char* name;
     int version;
-} kModules[] = {{"policy", 1}, {"routes", 1}, {"chooser", 1}, {"okiplan", 2},
+} kModules[] = {{"policy", 1}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
                {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}};
 
 int Hits(const float* view)
@@ -127,9 +127,9 @@ std::string Playable()
     return s;
 }
 
-// A module list ("policy:1,routes:1"): its names, and the first module this game doesn't
+// A module list ("policy:1,routes:1"): its supported versions, and the first module this game doesn't
 // play, or not in that version ("" if it plays them all).
-std::string Unplayable(const std::string& list, std::vector<std::string>* names)
+std::string Unplayable(const std::string& list, std::map<std::string, int>* versions)
 {
     for (size_t at = 0; at < list.size();) {
         size_t end = list.find(',', at);
@@ -142,7 +142,7 @@ std::string Unplayable(const std::string& list, std::vector<std::string>* names)
         size_t colon = item.find(':');
         std::string name = item.substr(0, colon);
         int version = colon == std::string::npos ? 1 : atoi(item.c_str() + colon + 1);
-        names->push_back(name);
+        (*versions)[name] = version;
         bool known = false;
         for (const auto& m : kModules)
             known = known || (name == m.name && version >= 1 && version <= m.version);
@@ -150,11 +150,6 @@ std::string Unplayable(const std::string& list, std::vector<std::string>* names)
             return item;
     }
     return "";
-}
-
-bool Has(const std::vector<std::string>& names, const char* name)
-{
-    return std::find(names.begin(), names.end(), name) != names.end();
 }
 
 // A network of the file (policy.h's Net): its features (keys prefix + "features",
@@ -414,15 +409,15 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
     } else {
         modules = routeCount > 0 ? "policy:1,routes:1" : "policy:1";
     }
-    std::vector<std::string> names;
-    std::string unplayable = Unplayable(modules, &names);
+    std::map<std::string, int> versions;
+    std::string unplayable = Unplayable(modules, &versions);
     if (!unplayable.empty()) {
         *error = "the agent has the module " + unplayable + ", which this game doesn't play (it "
                  "plays " + Playable() + "): a newer game does";
         return false;
     }
-    bool hasRoutes = Has(names, "routes"), hasChooser = Has(names, "chooser");
-    if (!Has(names, "policy") || hasRoutes != (routeCount > 0) || (hasChooser && !hasRoutes)) {
+    bool hasRoutes = versions.count("routes"), hasChooser = versions.count("chooser");
+    if (!versions.count("policy") || hasRoutes != (routeCount > 0) || (hasChooser && !hasRoutes)) {
         *error = "the agent file's parts don't fit its modules (" + modules + ")";
         return false;
     }
@@ -539,6 +534,23 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
             }
         }
         routes.perStart = std::max(1, ToInt(keys, "route_per_start", 12));
+        if ((versions.at("routes") == 2) != (keys.count("route_context_keep") > 0) ||
+            (versions.at("routes") == 2) != (tensors.count("routes.pool.context") > 0)) {
+            *error = "route contexts differ from the declared routes module";
+            return false;
+        }
+        if (versions.at("routes") == 2) {
+            Tensor context;
+            routes.contextKeep = ToInt(keys, "route_context_keep", -1);
+            if (poolCount <= 0 || !take("routes.pool.context", 0, 2, &context) ||
+                context.dims[0] != routes.pool.size() || context.dims[1] != Routes::kContextWidth ||
+                routes.contextKeep < 0 || routes.contextKeep >= routes.perStart ||
+                !std::all_of(context.f.begin(), context.f.end(), [](float x) { return std::isfinite(x); })) {
+                *error = "invalid recorded route contexts";
+                return false;
+            }
+            routes.context = std::move(context.f);
+        }
         routes.limit = std::max(1, ToInt(keys, "route_limit", 900));
         routes.byVictim = ToInt(keys, "route_by_victim", 0) != 0;
         routes.replan = ToInt(keys, "route_replan", 0) != 0;
@@ -574,7 +586,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // okiplan:1 (mix.h)
     mix = Mix();
-    if (Has(names, "okiplan")) {
+    if (versions.count("okiplan")) {
         if (frameSkip != 1 || delay <= 0 || history <= 0) {
             *error = "the agent's planned okizeme needs it to decide every frame, with a delay "
                      "and its input history";
@@ -662,12 +674,18 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
         mix.think = std::min(60, std::max(0, ToInt(keys, "oki_think", 0)));
         mix.sight = std::min(60, std::max(0, ToInt(keys, "oki_sight", 0)));
         mix.bait = std::max(0.0f, ToFloat(keys, "oki_bait", 0));
+        mix.out = ToInt(keys, "oki_out", 0) != 0;
+        mix.meaty = std::min(60, std::max(0, ToInt(keys, "oki_meaty", 0)));
+        mix.touch = std::max(0.0f, ToFloat(keys, "oki_touch", 0));
+        mix.walk = std::max(0, ToInt(keys, "oki_walk", 0));
+        mix.lead = ToInt(keys, "oki_lead", 0) != 0;
+        mix.ready = ToInt(keys, "oki_ready", 0) != 0;
         mix.source = keys["oki_source"];
     }
 
     // pressplan:1 (mix.h's Press)
     press = Press();
-    if (Has(names, "pressplan")) {
+    if (versions.count("pressplan")) {
         if (frameSkip != 1 || delay <= 0 || history <= 0) {
             *error = "the agent's planned pressure needs it to decide every frame, with a delay "
                      "and its input history";
@@ -757,7 +775,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // airthrow:1 (mix.h's Catch)
     air = Catch();
-    if (Has(names, "airthrow")) {
+    if (versions.count("airthrow")) {
         if (frameSkip != 1 || delay <= 0 || history <= 0) {
             *error = "the agent's air throw of a recovery needs it to decide every frame, with "
                      "a delay and its input history";
@@ -769,7 +787,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // rise:1 (Rise)
     rise = Rise();
-    if (Has(names, "rise")) {
+    if (versions.count("rise")) {
         if (frameSkip != 1 || delay <= 0) {
             *error = "the agent's guard on rising needs it to decide every frame, with a delay";
             return false;
@@ -801,6 +819,8 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
         rise.decay = std::min(1.0f, std::max(0.0f, ToFloat(keys, "rise_decay", 0.7f)));
         rise.land = ToFloat(keys, "rise_land", 0) != 0;
         rise.sight = std::min(delay, std::max(0, ToInt(keys, "rise_sight", 0)));
+        rise.hold = std::max(0, ToInt(keys, "rise_hold", 0));
+        rise.gap = std::max(1, ToInt(keys, "rise_gap", 8));
         rise.recoil = rise.idle < 0 ? 0 : std::max(0, ToInt(keys, "rise_recoil", 0));
         rise.recoilNear = std::max(0.0f, ToFloat(keys, "rise_recoil_near", 240));
         rise.recoilGap = std::max(1, ToInt(keys, "rise_recoil_gap", 8));
@@ -814,6 +834,17 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
         rise.recoilLow = ToFloat(keys, "rise_recoil_low", 0.3f);
         rise.recoilHigh = std::max(rise.recoilLow + 1e-6f, ToFloat(keys, "rise_recoil_high", 0.6f));
         rise.recoilSoon = std::max(0, ToInt(keys, "rise_recoil_soon", 34));
+        rise.press = std::max(0, ToInt(keys, "rise_press", 0));
+        rise.pressNear = std::max(0.0f, ToFloat(keys, "rise_press_near", 200));
+        rise.pressGap = std::max(1, ToInt(keys, "rise_press_gap", 8));
+        rise.pressExit = std::max(0, ToInt(keys, "rise_press_exit", 30));
+        rise.pressSoon = std::max(0, ToInt(keys, "rise_press_soon", 50));
+        rise.pressPrior = std::max(0.01f, ToFloat(keys, "rise_press_prior", 4));
+        rise.pressLost = ToFloat(keys, "rise_press_lost", 0.1f);
+        rise.pressLow = ToFloat(keys, "rise_press_low", -0.05f);
+        rise.pressHigh = std::max(rise.pressLow + 1e-6f, ToFloat(keys, "rise_press_high", 0.15f));
+        rise.pressOpen = ToFloat(keys, "rise_press_open", 0.15f);
+        rise.pressFree = std::min(1.0f, std::max(0.0f, ToFloat(keys, "rise_press_free", 0.34f)));
         rise.punishNear = std::max(0.0f, ToFloat(keys, "rise_recoil_punish_near", 48));
         rise.punishAt = std::max(0, ToInt(keys, "rise_recoil_punish_at", 22));
         // rise_recoil_punish: "byte,byte,..." (control bytes, hex or decimal)
@@ -837,7 +868,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
 
     // risk:1 (Risk)
     risk = Risk();
-    if (Has(names, "risk")) {
+    if (versions.count("risk")) {
         if (frameSkip != 1 || delay <= 0) {
             *error = "the agent's raw specials by their accounts need it to decide every "
                      "frame, with a delay";
@@ -902,6 +933,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
             risk.jumpTemperature = std::max(1.0f, ToFloat(keys, "risk_jump_temperature", 100));
             risk.jumpWindow = std::max(1, ToInt(keys, "risk_jump_window", 130));
             risk.jumpNear = std::max(0.0f, ToFloat(keys, "risk_jump_near", 400));
+            risk.jumpHold = std::max(0, ToInt(keys, "risk_jump_hold", 0));
         }
     }
     return true;
@@ -1076,23 +1108,31 @@ void Player::Reset()
     }
     // (rise.py's reset with carry: the counts older)
     riseDown_ = riseMet_ = riseDrawn_ = riseVeto_ = false;
+    riseHolding_ = riseQuiet_ = 0;
     riseRg_ = false;
     riseAnswer_ = riseLet_ = riseFirst_ = 0;
     riseClear_ = -1;
     recoilWatch_ = 0;
     riseMine_ = punishOn_ = false;
+    pressLeft_ = pressFar_ = pressWatch_ = 0;
+    pressHeld_ = pressExit_ = pressCounted_ = false;
+    pressSince_ = 10000;
     if (risen_) { // (once a match: a fight's end and the next one's start both come here)
         riseSeen_ *= policy_->rise.decay;
         riseOn_ *= policy_->rise.decay;
         recoilSeen_ *= policy_->rise.decay;
         recoilOn_ *= policy_->rise.decay;
+        pressSeen_ *= policy_->rise.decay;
+        pressOn_ *= policy_->rise.decay;
+        pressHolds_ *= policy_->rise.decay;
+        pressOpened_ *= policy_->rise.decay;
         risen_ = false;
     }
     rise_ = RiseStats();
     // (risk.py's reset with carry)
     riskDrawn_ = riskOpen_ = -1;
     jumpOpen_ = false;
-    jumpDrawnAt_ = -1000;
+    jumpDrawnAt_ = jumpStoppedAt_ = -1000;
     if (risked_) {
         for (size_t k = 0; k < riskCount_.size(); k++) {
             riskCount_[k] *= policy_->risk.decay;
@@ -1141,6 +1181,75 @@ double Player::RecoilChance() const
     const Rise& r = policy_->rise;
     double rate = ((double)r.recoilPrior * r.recoilCounter + recoilOn_) / (r.recoilPrior + recoilSeen_);
     return std::min(1.0, std::max(0.0, (rate - r.recoilLow) / ((double)r.recoilHigh - r.recoilLow)));
+}
+
+// rise.py's Rise.press_chance.
+double Player::PressChance() const
+{
+    const Rise& r = policy_->rise;
+    double rate = ((double)r.pressPrior * r.pressLost + pressOn_) / (r.pressPrior + pressSeen_);
+    rate -= ((double)r.pressPrior * r.pressOpen + pressOpened_) / (r.pressPrior + pressHolds_);
+    double chance = std::min(1.0, std::max(0.0, (rate - r.pressLow) / ((double)r.pressHigh - r.pressLow)));
+    return std::min(chance, 1.0 - (double)r.pressFree);
+}
+
+// rise.py's Rise.pressed: the strings, the held one's steps, and what came of the exits.
+void Player::PressWatch(const float* v, int a, bool down)
+{
+    const Rise& r = policy_->rise;
+    auto reacting = [](int x) { return x >= 0x32 && x < 0x7a; }; // hit, down, or thrown
+    int theirs = (int)nearbyintf(v[kOppAction]);
+    bool hit = reacting(a), over = down || v[kRoundOver] != 0;
+    bool guard = ((a >= 0x96 && a <= 0x9c) || (a >= 0xa8 && a <= 0xaa)) && !(v[kSelfAir] > 0);
+    if (pressWatch_ > 0) { // an exit: caught, or not
+        if (hit) {
+            pressOn_ += 1;
+            rise_.exitsCaught++;
+            pressWatch_ = 0;
+        } else if (reacting(theirs) && !over) {
+            pressOn_ -= 1;
+            rise_.exitsWon++;
+            pressWatch_ = 0;
+        } else if (guard || over) {
+            pressWatch_ = 0;
+        } else {
+            pressWatch_--;
+        }
+    }
+    if (hit && pressHeld_ && !pressCounted_ && pressSince_ <= r.press) {
+        pressCounted_ = true; // hit or thrown in a held string: what holding cost
+        pressOpened_ += 1;
+        rise_.holdsOpened++;
+    }
+    if (guard && !over) {
+        if (pressSince_ > r.press) { // a new string: held or not, by the ones before
+            pressHeld_ = std::uniform_real_distribution<double>(0.0, 1.0)(rng_) < PressChance();
+            pressExit_ = pressCounted_ = false;
+            pressHolds_ += pressHeld_;
+            rise_.strings++;
+            rise_.stringsHeld += pressHeld_;
+        }
+        pressSince_ = 0;
+        if (pressHeld_) {
+            pressLeft_ = r.press;
+            pressFar_ = 0;
+        }
+        return;
+    }
+    pressSince_ = std::min(pressSince_ + 1, 10000);
+    if (pressLeft_ > 0) {
+        pressLeft_--;
+        bool far = fabsf(v[kDx]) * kPixels > r.pressNear;
+        pressFar_ = far ? pressFar_ + 1 : 0;
+        if (over || hit || reacting(theirs) || pressFar_ >= r.pressGap)
+            pressLeft_ = 0;
+    } else if (pressSince_ <= r.pressExit && !pressExit_ && !over && !hit &&
+               (a >= kFirstOwnMove || v[kSelfAir] > 0)) {
+        pressExit_ = true; // it left its guard: a move, or a jump
+        pressSeen_ += 1;
+        pressWatch_ = r.pressSoon;
+        rise_.exits++;
+    }
 }
 
 // rise.py's Rise.guard_chance.
@@ -1256,11 +1365,14 @@ int Player::JumpAct(const float* view, int action)
     if (view[kSelfAir] > 0 || !free || fabsf(v[kDx]) * kPixels > r.jumpNear ||
         (v[kOppHitstun] > 0 && !IsGuard((int)nearbyintf(v[kOppAction]))))
         return action;
-    bool again = riskT_ - jumpDrawnAt_ <= kRiskAgain;
+    bool again = riskT_ - jumpDrawnAt_ <= kRiskAgain ||
+                 (jumpStop_ && riskT_ - jumpStoppedAt_ <= r.jumpHold); // (a stop that lasts)
     if (!again) {
         jumpStop_ = std::uniform_real_distribution<double>(0.0, 1.0)(rng_) < JumpChance();
         risks_.jumps++;
         (jumpStop_ ? risks_.jumpsStopped : risks_.jumpsLet)++;
+        if (jumpStop_)
+            jumpStoppedAt_ = riskT_;
     }
     jumpDrawnAt_ = riskT_;
     if (jumpStop_)
@@ -1362,6 +1474,15 @@ void Player::RiseWatch()
             (v[kOppAir] > 0 && d <= r.fly))
             riseMet_ = true;
     }
+    if (riseHolding_ > 0) { // up and guarding on: until the attacker has let up
+        riseHolding_--;
+        bool going = (int)nearbyintf(v[kOppAction]) >= kFirstOwnMove ||
+                     (v[kOppAir] > 0 && fabsf(v[kDx]) * kPixels <= r.fly);
+        riseQuiet_ = going ? 0 : riseQuiet_ + 1;
+        if (down || v[kRoundOver] != 0 || v[kSelfHitstun] > 0 || (a >= 0x32 && a < 0x60) ||
+            riseQuiet_ >= r.gap)
+            riseHolding_ = 0;
+    }
     if (r.recoil > 0) { // its move recoil-guarded, as it sees it
         int theirs = (int)nearbyintf(v[kOppAction]);
         bool rg = theirs >= 0xa8 && theirs <= 0xaa;
@@ -1419,7 +1540,13 @@ void Player::RiseWatch()
         }
         riseRg_ = rg;
     }
+    if (r.press > 0)
+        PressWatch(v, a, down);
     if (riseDown_ && !down) {
+        if (riseVeto_ && riseMet_ && r.hold > 0 && v[kRoundOver] == 0 && (a < 0x32 || a >= 0x96)) {
+            riseHolding_ = r.hold; // (guarded through, and up unhit: on, while the attacker goes on)
+            riseQuiet_ = 0;
+        }
         riseVeto_ = false;
         if (v[kRoundOver] == 0) {
             riseSeen_ += 1;
@@ -1456,6 +1583,14 @@ int Player::RiseAct(int action)
             }
             return r.idle;
         }
+        return RiseStands() ? r.stand : r.crouch;
+    }
+    if (riseHolding_ > 0 && !riseDown_) { // its rising's guard going on, by sight
+        rise_.held++;
+        return RiseStands() ? r.stand : r.crouch;
+    }
+    if (pressLeft_ > 0 && !riseDown_) { // a held string's guard, by sight
+        rise_.pressSteps++;
         return RiseStands() ? r.stand : r.crouch;
     }
     if (!riseDown_ || !riseMet_)
@@ -1552,7 +1687,13 @@ void Player::OkiBegin(const float* view, bool deterministic)
     std::vector<float> hist = inputs_, in(in_.size());
     uint8_t prev = prev_;
     std::vector<int> actions;
-    for (int k = 0; k < delay; k++) {
+    // (oki_ready: a knockdown it saw coming, the hit of its own that made it `delay` frames
+    // old or more: nothing of its own play before the plan. The planner then has the
+    // `think` frames alone to work in, 150 ms of spare time where a plan takes the
+    // tester's machine 100-160 ms: one not done is chosen from the options played by then,
+    // OkiResult)
+    const bool ready = policy_->mix.ready && planner_ && Hits(view) > 0 && hitAge_ >= delay;
+    for (int k = 0; k < delay && !ready; k++) {
         std::copy(seen_.begin() + (size_t)(delay - k) * kObsDim,
                   seen_.begin() + (size_t)(delay - k + 1) * kObsDim, in.begin());
         std::copy(hist.begin(), hist.end(), in.begin() + kObsDim);
@@ -1560,20 +1701,14 @@ void Player::OkiBegin(const float* view, bool deterministic)
         actions.push_back(a);
         Push(hist, prev, policy_->table[a]);
     }
-    // (then a crouching guard while the planner works on: the plan is for after it)
-    int guard = 0;
-    for (int a = 0; a < policy_->Actions(); a++) {
-        if (policy_->table[a] == 0x06)
-            guard = a;
-    }
-    for (int k = 0; k < policy_->mix.think; k++) {
-        actions.push_back(guard);
-        Push(hist, prev, policy_->table[guard]);
-    }
+    // (then the frames the planner works in, its own to fill: a crouching guard, or the way
+    // in; the plan is for after them)
+    const size_t own = actions.size();
     double shares[kAnswers];
     counts_.Belief(policy_->mix.prior, shares, policy_->mix.sight > 0);
-    mix_->Begin(side_, actions, hist.data(), prev, deterministic, shares);
-    Queue(actions, 0, (size_t)delay);
+    mix_->Begin(side_, actions, hist.data(), prev, deterministic, shares, nullptr, policy_->mix.think);
+    actions.insert(actions.end(), mix_->prelude.begin(), mix_->prelude.end());
+    Queue(actions, 0, own);
     okiPending_ = true;
     okiWanted_ = false;
     okiOn_ = false;
@@ -1800,11 +1935,21 @@ void Player::OkiResult(const float* view)
     okiPending_ = false;
     Clock::time_point t0 = Clock::now();
     bool done = mix_->Done();
+    // (okiplan:4: a plan not done is drawn from the options played by now, at once: the
+    // game waits only for one that has none yet)
+    if (!done && mix_->Settle()) {
+        oki_.settled++;
+        done = true;
+    }
     if (!done) {
         Clock::time_point until = patienceMs_ < 0 ? Clock::time_point::max()
             : t0 + std::chrono::duration_cast<Clock::duration>(
                        std::chrono::duration<double, std::milli>(patienceMs_));
         done = mix_->Work(until);
+        if (!done && mix_->Settle()) {
+            oki_.settled++;
+            done = true;
+        }
     }
     double waited = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     oki_.waitedMs += waited;

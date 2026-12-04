@@ -15,7 +15,7 @@ meant to be good at, by tactics.py's definitions, for finetune.py --focus.
     that presses the same thing at every wake-up and in every string ("a wake-up
     invincible, or an RG and an invincible during it");
 'air': a hit of its own, made in the air, that begins the hit reaction of an opponent on
-    the ground: a jump-in that lands (docs/training-v2.md, "Round 17": people's opponents
+    the ground: a jump-in that lands (docs/training-v2-log.md, "Round 17": people's opponents
     jump in on Ayu 2.9 times a minute, the league's 1.1, and the agent walks into them).
 
 'out': getting away: an air recovery of its own (out of a hit reaction, src/player.cpp's
@@ -26,6 +26,32 @@ meant to be good at, by tactics.py's definitions, for finetune.py --focus.
     recovers whenever it is safe and escapes pressure whenever it can (the user's, 18
     November), which learns by the game's own reward what to do next. What a combo that
     lets its victim go and a pressure that does not hold cost the agent.
+
+'press': pressure. A move of its own that the opponent guards (a guard of the opponent's
+    touched; not a recoil guard) adds PRESS_CONTACT of `coef`, and a hit of its own that
+    begins the opponent's hit reaction within PRESS_WINDOW steps of such a guard adds
+    `coef`: a string that opens the guard, or catches what leaves it. Why (the user's
+    games of 21 November against round 21's agent, "sucks under pressure"): against the
+    league's opponents the agent guards 4 to 7 times a minute and against the user 13 to
+    18; there a move pressed after a guard gets away a third of the time and is hit 14 to
+    19%, against the user it is hit 42% and a jump out 27% (2% get away), and three
+    quarters of the HP the agent loses under the user's pressure it loses by leaving its
+    guard. Nothing in the league holds it in a guard, so nothing there teaches it one.
+
+'corner': its own pressure, in the corners above all (the user's, 22 November: "in order
+    to learn how to handle pressure, it needs to understand how to pressure properly,
+    especially at corners"; against an opponent that jumps out of a corner when it is
+    free there, four in five of the agent's corner stays end with that jump, people's two
+    in five). press's two events, each CORNER_TIMES as much while the opponent is held in
+    a corner (the opponent within CORNER_IN of a wall, or within CORNER_OUT once it was,
+    the learner on the open side within CORNER_NEAR pixels); and a jump out caught: a
+    hit of the learner's that begins the hit reaction of an opponent in the air there
+    adds CORNER_TIMES of `coef`.
+
+'initiative': a clean hit within four frames of the opponent's wake-up, or a new attack
+    that hits or forces another ordinary guard in the same string (up to 48 frames since
+    its last ordinary guard).
+    An early wake-up guard that Ayu converts pays double. Each string pays once.
 
 Each such event adds `coef` to the step's reward (the game's: damage dealt minus taken
 in full bars, so 0.02 is 200 HP's worth). The learner is player 1; the events are read
@@ -39,17 +65,22 @@ from stable_baselines3.common.vec_env import VecEnvWrapper
 import tactics
 
 ACT_SELF, ACT_OPP = 18, 50
+FRAME_OPP = 51
 HITSTUN_SELF, HITSTUN_OPP = 20, 52
 OBJECTS = [72 + 6 * k for k in range(8)]  # self_obj<k>_active
 SETUP_WINDOW = 30
 WAKE_WINDOW = 8       # steps after a knockdown's end in which a reversal is a wake-up one
 RG_WINDOW = 20        # ... after a recoil guard
 REVERSAL_WINDOW = 40  # steps in which a reversal must hit
-FOCUSES = ('setup', 'charge', 'reversal', 'air', 'out')
+FOCUSES = ('setup', 'charge', 'reversal', 'air', 'out', 'press', 'corner', 'initiative')
 AIR_SELF, AIR_OPP = 39, 71  # self_airborne, opp_airborne
 DX, X_SELF, X_OPP, GUARDING_SELF = 4, 13, 45, 21
 OUT_WINDOW = 40       # steps after its air recovery begins in which it must not be caught
 RECOVERY = (0x9d, 0x9e)
+PRESS_WINDOW = 60     # steps after the opponent's guard in which a hit is the pressure's
+PRESS_CONTACT = 0.2   # a guard touched, as a share of coef
+CORNER_TIMES = 2.0    # corner: press's events, and a jump out caught, this many times coef in a corner
+PLAIN_GUARDS = [g for g in tactics.GUARDS if g not in tactics.RG]
 CORNER_IN, CORNER_OUT, CORNER_NEAR, CORNER_LEAST = 0.80, 0.68, 220, 20  # evaluate.corner()'s
 
 
@@ -62,6 +93,56 @@ def reversal_moves(char):
     return {int(k, 16) for k, m in data.items()
             if m['invincible'] and m['startup'] is not None and m['level'] >= 10
             and int(k, 16) < tactics.FIRST_OBJECT}
+
+
+class Initiative:
+    """Delayed credit for earning a second contact; a trainer reads actual game frames."""
+
+    def __init__(self, n):
+        self.wake_age = np.full(n, 999)
+        self.guard_age = np.full(n, 999)
+        self.pending = np.zeros(n, bool)
+        self.early_guard = np.zeros(n, bool)
+        self.new_move = np.zeros(n, bool)
+
+    def clear(self, mask):
+        self.wake_age[mask] = self.guard_age[mask] = 999
+        self.pending[mask] = self.early_guard[mask] = self.new_move[mask] = False
+
+    def step(self, prev, now, done, counters):
+        a, o = now[:, ACT_SELF], now[:, ACT_OPP]
+        a0, o0 = prev[:, ACT_SELF], prev[:, ACT_OPP]
+        live = (prev[:, 2] == 0) & (prev[:, 3] == 0) & (now[:, 1] == prev[:, 1])
+        self.clear(~live)
+        rose = (o0 == 0x60) & (o != 0x60) & live
+        self.wake_age = np.where(rose, 0, np.minimum(self.wake_age + 1, 999))
+        self.guard_age = np.minimum(self.guard_age + 1, 999)
+        guard = np.isin(o, PLAIN_GUARDS)
+        contact = guard & ((o != o0) | (now[:, FRAME_OPP] < prev[:, FRAME_OPP]))
+        # Count strikes and throws. Chip on a guard does not open it.
+        hit = ((now[:, 40] < prev[:, 40]) & ~np.isin(o, tactics.GUARDS)) | (
+            np.isin(o, tactics.THROWN) & ~np.isin(o0, tactics.THROWN))
+        hurt = (now[:, 8] < prev[:, 8]) | np.isin(a, tactics.THROWN) | ((a >= 0x32) & (a < 0x60))
+        safe = live & ~hurt
+        self.pending &= safe & ~rose & (self.guard_age <= 48)
+        self.new_move |= self.pending & (a >= tactics.FIRST_OWN) & (
+            (a != a0) | (now[:, 19] < prev[:, 19]))
+        follow = self.pending & self.new_move & (contact | hit)
+        wake_hit = safe & (self.wake_age <= 4) & hit
+        wake_follow = follow & self.early_guard
+        ordinary = follow & ~self.early_guard
+        units = wake_hit.astype(float) + 2*wake_follow.astype(float) + ordinary.astype(float)
+        for key, mask in [('wake_hit', wake_hit), ('wake_follow', wake_follow), ('pressure_follow', ordinary)]:
+            counters[key] += int(mask.sum())
+        self.pending[follow | hit] = False
+        first = safe & contact & ((self.guard_age > 48) | (self.wake_age <= 4))
+        self.pending[first] = True
+        self.early_guard[first] = self.wake_age[first] <= 4
+        self.new_move[first] = False
+        self.guard_age[contact & live] = 0
+        self.wake_age[hurt | contact | hit | np.isin(o, tactics.RG)] = 999
+        self.clear(done)
+        return units
 
 
 class Focus(VecEnvWrapper):
@@ -84,8 +165,17 @@ class Focus(VecEnvWrapper):
         self.since_rg = np.full(n, 999)        # ... since a recoil guard
         self.held = np.zeros(n, int)           # steps it has been held in a corner
         self.pressed = np.zeros(n, bool)       # ... and guarded or was hit there
-        self.kinds = dict(recoveries=0, corners=0)
+        self.since_guard = np.full(n, 999)     # ... since the opponent's guard was touched
+        self.initiative = Initiative(n) if focus == 'initiative' else None
+        self.kinds = self._kinds()
         self.counts = dict(events=0, steps=0)
+
+    def _kinds(self):
+        if self.focus == 'initiative':
+            return dict(wake_hit=0, wake_follow=0, pressure_follow=0)
+        if self.focus == 'corner':
+            return dict(contacts=0, opened=0, caught=0, cornered=0)
+        return dict(contacts=0, opened=0) if self.focus == 'press' else dict(recoveries=0, corners=0)
 
     def _raw(self):
         return self.venv.env.obs[:, 0]  # EfzSB3VecEnv's game: player 1's current view
@@ -93,18 +183,21 @@ class Focus(VecEnvWrapper):
     def reset(self):
         obs = self.venv.reset()
         self.prev = self._raw().copy()
+        if self.initiative is not None:
+            self.initiative.clear(slice(None))
         self.pending[:] = -1
         self.since_down[:] = 999
         self.since_rg[:] = 999
+        self.since_guard[:] = 999
         self.held[:] = 0
         self.pressed[:] = False
         return obs
 
     def take(self):
         c = dict(self.counts)
-        if self.focus == 'out':
+        if self.focus in ('out', 'press', 'corner', 'initiative'):
             c.update(self.kinds)
-            self.kinds = dict(recoveries=0, corners=0)
+            self.kinds = self._kinds()
         self.counts = dict(events=0, steps=0)
         return c
 
@@ -118,7 +211,9 @@ class Focus(VecEnvWrapper):
         free = np.isin(a0, tactics.FREE) & ~np.isin(o0, tactics.FREE)
         started = (a != a0) & (a >= tactics.FIRST_OWN) & free
         bonus = np.zeros(len(a))
-        if self.focus == 'setup':
+        if self.initiative is not None:
+            bonus = self.coef * self.initiative.step(prev, now, done, self.kinds)
+        elif self.focus == 'setup':
             objects_before = (prev[:, OBJECTS] > 0).sum(1)
             objects = (now[:, OBJECTS] > 0).sum(1)
             new = started & (self.pending < 0)
@@ -135,6 +230,33 @@ class Focus(VecEnvWrapper):
         elif self.focus == 'air':
             hit_opp = (now[:, HITSTUN_OPP] > 0) & ~(prev[:, HITSTUN_OPP] > 0)
             bonus[hit_opp & (now[:, AIR_SELF] > 0) & ~(prev[:, AIR_OPP] > 0)] = self.coef
+        elif self.focus in ('press', 'corner'):
+            o = np.round(now[:, ACT_OPP]).astype(int)
+            guard, guard0 = np.isin(o, PLAIN_GUARDS), np.isin(o0, PLAIN_GUARDS)
+            contact = guard & (~guard0 | (o != o0) | (now[:, FRAME_OPP] < prev[:, FRAME_OPP])) & ~done
+            # (its hit reaction, or a throw's pose: the stun column is up in a guard too)
+            react = ((o >= 0x32) & (o < 0x60)) | np.isin(o, tactics.THROWN)
+            react0 = ((o0 >= 0x32) & (o0 < 0x60)) | np.isin(o0, tactics.THROWN)
+            opened = react & ~react0 & (self.since_guard <= PRESS_WINDOW) & ~done
+            times = np.ones(len(a))
+            if self.focus == 'corner':  # the opponent held in a corner: the events count for more
+                mx, ox = np.abs(now[:, X_SELF]), np.abs(now[:, X_OPP])
+                inside = (mx < ox) & (np.abs(now[:, DX]) * 640 <= CORNER_NEAR)
+                hold = (ox > CORNER_OUT) & inside
+                before = self.held.copy()
+                self.held = np.where(hold & ((ox > CORNER_IN) | (before > 0)) & ~done, before + 1, 0)
+                times[before > 0] = CORNER_TIMES
+                caught = (before > 0) & react & ~react0 & (prev[:, AIR_OPP] > 0) & ~done
+                bonus[caught] += self.coef * CORNER_TIMES
+                self.kinds['caught'] += int(caught.sum())
+                self.kinds['cornered'] += int((self.held > 0).sum())
+                opened &= ~caught  # (one event)
+            bonus[contact] += self.coef * PRESS_CONTACT * times[contact]
+            bonus[opened] += self.coef * times[opened]
+            self.kinds['contacts'] += int(contact.sum())
+            self.kinds['opened'] += int(opened.sum())
+            self.since_guard = np.where(contact, 0, np.minimum(self.since_guard + 1, 999))
+            self.since_guard[opened | done] = 999
         elif self.focus == 'out':
             react = ((a >= 0x32) & (a < 0x60)) | np.isin(a, tactics.THROWN)
             react0 = (a0 >= 0x32) & (a0 < 0x60)

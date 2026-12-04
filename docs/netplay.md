@@ -32,13 +32,19 @@ On the title, NET PLAY (after VS HUMAN) opens netplay's screen over the title:
 | ADDRESS | To join: the host's address, `192.168.1.5`, `example.org:10800`, `[2001:db8::1]:10800` (Ctrl+V pastes) |
 | PORT | The UDP port: the host's to listen on, or the joiner's default for an address without one. 10800, as Revival's |
 | NAME | What the other player sees, up to 20 characters |
-| YOUR SIDE | The host's: P1, P2 or at random. The joiner gets the other |
 | PLAYED BY | YOU, or an agent file of the `agents` folder, which then plays this computer's side: it picks its character, you pick the stage, it plays the fights ([agents.md](agents.md)) |
 | START | Host or join |
 
 The arrow keys move and change, typing edits, Enter starts, Esc goes back; P1's controls
 work too (A to start, B to go back). The settings are kept in `netplay.ini` in the save
-folder.
+folder; the rest of Revival's netplay settings are its `EfzRevival.ini`'s, which the game
+reads from the save folder or the game's ([revival-features.md](revival-features.md)):
+the rollback, the practice keys, the replays, the battle log, the hole-punching server,
+the keys.
+
+Neither player picks a side: the host draws P1 or P2 at random for each match (a new
+draw each START) and tells the joiner, which takes the other, so the two can't both be
+P1. The connect screen says which one each got.
 
 Hosting lists this computer's addresses, each with the network adapter it is on ("Wi-Fi",
 "Radmin VPN", "eth0"), and reads them again every second while it waits, so a VPN
@@ -46,10 +52,13 @@ connected after START shows up. The one to give the other player is the address 
 network both computers are on: the same router's, or a VPN's that joins the two
 (Radmin VPN, Hamachi, ZeroTier, Tailscale). Over the internet without such a VPN it is
 the router's public address, which no adapter of this computer has (the router's status
-page shows it), and the host needs the UDP port forwarded to it on the router (Revival's
-hole-punching server isn't used). A VPN service that forwards a port to its users is the
-same: its exit address, and PORT set to the port it forwards. Windows asks, the first
-time, whether to let the game through its firewall. Once the two are connected, both games measure the round trip for about four
+page shows it), and the host needs the UDP port forwarded to it on the router, or a
+hole-punching server: `EfzRevival.ini`'s `HolePunchingServer`, Revival's own by default,
+introduces a joiner to a host behind a router as Revival's launcher does
+([revival-features.md](revival-features.md), "Netplay"); `None` turns it off. A VPN
+service that forwards a port to its users is the same: its exit address, and PORT set to
+the port it forwards. Windows asks, the first time, whether to let the game through its
+firewall. Once the two are connected, both games measure the round trip for about four
 seconds and suggest an input delay, which each player confirms with Enter (or changes
 with left and right). Then both games start from the title, as Revival starts `efz.exe`:
 P1's first inputs pick VS HUMAN, and the two players are at character select.
@@ -59,14 +68,21 @@ In a match:
 - **Each player plays with P1's controls**, whichever side they are on.
 - **Esc** in a fight goes back to character select, for both. Esc anywhere else, or in a
   fight when the other side has stopped answering for three seconds, leaves the match.
-- **The input delay** changes in a fight with the keypad's + and - (Revival's keys), or
-  F10 and F9.
-- **The screen** shows both names and wins at the top, the delay and the ping at the
-  bottom, "Waiting for ..." when the other side's inputs are late, and a warning if the
-  two games ever disagree (below).
+- **The input delay** changes in a fight with the keypad's + and - (Revival's keys,
+  `IncreaseInputDelay` and `DecreaseInputDelay`), or F10 and F9.
+- **Palettes**: a player's EDIT COLOR palette goes to the other side, which shows it;
+  Space (`ToggleRemotePalettes`) in a fight shows the colour's own instead, or back.
+- **The screen** shows both names and wins at the top (the wins with `DisplayScore = 1`),
+  the delay and the ping at the bottom, "Waiting for ..." when the other side's inputs are
+  late, and a warning if the two games ever disagree (below).
 - **Replays** of every match are saved, as Revival saves them, to `replay/netplay/` in the
-  save folder: `<date-time> <P1> (<character>) vs <P2> (<character>).rep`, Revival's
-  extended format (the game's words, then the random state and both players' inputs).
+  save folder (`ReplayFolder`): `<date-time> <P1> (<character>) vs <P2> (<character>).rep`,
+  Revival's extended format (the game's words, then the random state and both players'
+  inputs). With `SaveAllReplays = 0` only when S (`SavePreviousReplay`) is pressed on
+  character select or the results. The REPLAY menu plays them as Revival does, from their
+  inputs ([revival-features.md](revival-features.md), "Replays").
+- **The battle log**, `BattleLog.txt` in the save folder: the session, then a line a game
+  with its characters, rounds, length and score, in Revival's columns.
 - **Rounds, damage, effects**: two rounds, 100% damage, normal effects and every frame
   drawn, whatever either side's `key.ini` says (Revival's `setSpectating`).
 - When the match ends, for whatever reason, the game starts over at the title and the
@@ -75,13 +91,59 @@ In a match:
 From the command line, without the menus (the game quits when the match ends):
 
 ```sh
-efz --data DIR --host [--port 10800] [--name NAME] [--delay N] [--agent FILE]
+efz --data DIR --host [--port 10800] [--name NAME] [--delay N] [--agent FILE] [--idle-timeout S]
 efz --data DIR --join HOST[:PORT] [--name NAME] [--delay N] [--agent FILE]
 ```
 
 An agent playing this side (PLAYED BY, `--agent`) gives the session this side's input
 each frame in place of the controls, and nothing else: the other side, EfzRevival 1.02h
 or this game, sees a player ([agents.md](agents.md), "Over the network").
+
+`--idle-timeout S` ends the match when the other player has given no new input for S
+seconds (nothing pressed or let go, its inputs as they came, so a game that stops sending
+them counts too), or hasn't got to the match S seconds after connecting (a delay never
+confirmed); this side's own input doesn't count. The other side gets the quit message, as
+when a player leaves: "Host quit or the connection was lost", or before the match "Host
+left". Without it there is no limit. It is for a public host, which nobody should keep to
+themselves by connecting and leaving the game idle.
+
+### A public host
+
+`tools/agenthost.py` makes a Linux server (reached by ssh, with systemd, docker, curl and
+sudo without a password) a host that anyone can join, with EfzRevival 1.02h or this
+game, to play an agent:
+
+```sh
+tools/agenthost.py deploy ubuntu@SERVER --agent agent.efzagent --name "EFZ agent r25" \
+    [--port 10800 [--port 10801 ...]] [--idle-timeout 90] [--ssh-key KEY]
+tools/agenthost.py status ubuntu@SERVER        # each host: waiting, or playing whom
+tools/agenthost.py fetch ubuntu@SERVER DIR     # the replays, battle log and match logs
+tools/agenthost.py oci ubuntu@SERVER           # Oracle Cloud: its firewall opened too
+tools/agenthost.py remove ubuntu@SERVER [--purge]
+```
+
+`deploy` builds the game on the server (this repository's HEAD, in docker with
+`tools/native.sh`, so for its own processor: x86-64 or arm64), sends the game's data
+once and the agent file, and runs a host on each port as the systemd unit
+`efz-agent-host@PORT`: `efz --host --agent ... --idle-timeout 90`, started again 3 s after
+each match ends, at most 1 GB of memory. It opens the ports in the server's firewall
+(ufw, or iptables with `/etc/iptables/rules.v4`, as Oracle Cloud's Ubuntu has it); a
+cloud's own firewall in front of the server must let UDP in on them too (`oci` for Oracle
+Cloud: a network security group `efz-netplay`). Run again, it updates the game and the
+agent and restarts the hosts (cutting a match being played). One match a host: a second
+player is told "The host is already playing a match"; more ports, more hosts, each about
+one processor core while it plays.
+
+The matches' data is in the server's folder (`~/efz-host`): the replays
+(`save/replay/netplay/*.rep`, Revival's format, both players' inputs), the battle log
+(`save/BattleLog.txt`) and a log of each match (`logs/*/efz.log`, with the agent's
+account of its plans, okizeme and risings). Netplay writes no fight records (below);
+`efz --rep-to-record` makes them from the replays.
+
+The first host ran on Oracle Cloud's free Ampere A1 (4 arm64 cores) from 25 November
+2026, agent round 25: from a home connection 47 ms away a match ran with the input delay
+at 0, the sync records the same; the agent's route plans took 110 ms, 32% of them not
+done when due (on a desktop's x86-64 against a person, 100 ms and 28%).
 
 ## How it works
 
@@ -110,10 +172,19 @@ ms after a fade, and the menus' input delay, which follows the worst ping, rose 
 frames. With it they measure 0-1 ms.
 
 Left out: spectating (a spectator is answered as a host with `AllowSpectating = false`
-answers), the hole-punching server and NAT traversal, custom palettes over the network
-(received ones are ignored, none are sent), Revival's custom BGM folder and its battle
-log. Sync records, which Revival asks for only with `Debug = 1`, are always asked for and
+answers). Sync records, which Revival asks for only with `Debug = 1`, are always asked for and
 compared: a desync is logged with both records and shown on screen.
+
+One difference in the sync records, which change nothing else: a fight left on a frame
+run before the other side's input for it came (Esc is part of the input sent, so a held
+Esc is predicted, and the fight can end on a predicted frame) leaves the frames from the
+last confirmed one to the end without a record, since no rollback runs a frame of a
+scene gone. Revival makes records in order only, so it makes none after such a frame,
+for the rest of the session, and its comparison stops there. This game goes on from the
+next frame (`Session::RunFrame`), the frames left behind holes, never compared and never
+sent (`Protocol::AddSync`), so its comparison, and the desync warning, go on past an
+Esc; a Revival on the other side still stops at the first hole it meets, as it would at
+a frame never sent.
 
 ### The session
 
@@ -197,6 +268,23 @@ match's replay stands in for them.
   `EFZ_NET_LAG=MS[:JITTER]` delays every datagram one side sends (a slow link on one
   machine, for the rollback), and `EFZ_DUMP_WINDOW=DIR` saves the window as shown,
   screens included, every `EFZ_DUMP_WINDOW_EVERY` frames.
+- `tools/nettest.py native` does that and checks it ([compat.md](compat.md), "The
+  network layer"): two games at the game's speed, as they are and with 60 ± 20 ms of
+  lag, random presses of P1's controls through character select into a fight, Esc on the
+  host's end out of it and a second fight; both ends' sync records must agree and their
+  replays be the same. CI runs it, on the compatibility pack.
+- `tools/nettest.py idle`: the host's `--idle-timeout` (8 s): a joiner that plays into a
+  fight and then stops pressing is ended about 8 s after, not before, and one that
+  connects from NET PLAY's screen and never confirms the delay 8 s after it connected;
+  both ends must say so. CI runs it, on the compatibility pack.
+- `tools/nettest.py revival`: the same against `efz.exe` 4.02 with EfzRevival 1.02h
+  under wine (below).
+- `tools/nettest.py internet --remote USER@HOST`: over the internet with another machine
+  reached by ssh (a server with a public address): it hosts and this one joins; this one
+  hosts behind its router, nothing forwarded, and the other joins through the
+  hole-punching server `tools/punchserver.py` run there; and the same without the server,
+  which must not connect. Passed on 21 November 2026, a home connection to a server in
+  Miami, 78 ms: all three as they must be, the sync records and replays the same.
 
 What was run (Windows, MSVC, November 2026), each a match from the title through
 character select into a fight with both players' input random:
@@ -213,9 +301,16 @@ side stopped first.
 ## Against EfzRevival 1.02h
 
 The protocol and the rules are Revival 1.02h's as recovered, so a native game and an
-`efz.exe` with EfzRevival 1.02h are meant to play each other. That hasn't been tried:
-the machine this was written on has EfzRevival 1.02a, whose protocol differs. It is the
-network layer of [compat.md](compat.md), which can now be run. What to expect there:
+`efz.exe` with EfzRevival 1.02h are meant to play each other. **Observed** (21 November
+2026, `tools/nettest.py revival`, the network layer of [compat.md](compat.md)): they do,
+the native game hosting or joining, on one Linux machine with Revival and the original
+`efz.exe` 4.02 under wine: connected, the delay agreed, character select, fights with
+rollback, Esc back to character select and another fight, with and without lag; the
+sync records the same on every frame both ends compared, Revival's own comparison
+(`logNet.txt`) without an error, and each fight's replay the same, byte for byte, on
+both ends. Revival 1.02h hosting is always P1 (its `Config` sets `player = 1` whatever
+`Player` says); this game hosting draws the sides, and Revival joining takes the one it
+is given. What could still part them, none of which these matches showed:
 
 - **The x87.** Revival's `sin`, `cos` and `atan2` are the CPU's, the native game's are
   correctly rounded ([compat.md](compat.md), "Answered"); a velocity set from an angle can
@@ -223,11 +318,13 @@ network layer of [compat.md](compat.md), which can now be run. What to expect th
 - **Uninitialised memory.** `efz.exe`'s heap holds garbage where the native game's holds
   zeros, which decides a few first hits (`m_hitsLeft`, [compat.md](compat.md)).
 - **The FPU control word** in the sync records is sent as `0x9001f` (53-bit precision,
-  rounding to nearest, every exception masked), what `_controlfp_s` should give in
-  `efz.exe` under Revival; it is assumed, not read from a running game. The records are
-  compared only on request, which Revival makes only with `Debug = 1`.
-- **Palettes.** A custom (EDIT COLOR) palette isn't sent, so the other side shows that
-  player's colour as the character's own. Colours don't change the game.
+  rounding to nearest, every exception masked), what `_controlfp_s` gives in `efz.exe`
+  under Revival: **observed** in those matches, in every record Revival logged
+  (`logEfz.txt`, under wine) and in its comparison. Revival compares the records only
+  with `Debug = 1`.
+- **Palettes.** A custom (EDIT COLOR) palette is sent as Revival sends it (MessagePalette:
+  the player, then the palette's id and 40 colours, `EfzPalettes.cpp`'s layout); between
+  two native games it was checked to come and show. Colours don't change the game.
 
 Two native games have none of these differences: they compute the same game on every
 machine the compatibility suite passes on.

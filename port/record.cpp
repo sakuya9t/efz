@@ -20,6 +20,7 @@
 #include "record.h"
 #include "agents.h"
 #include "mp4.h"
+#include "options.h"
 
 // src/scene3.cpp: one of F5-F8 is held, so that each press acts once.
 extern int g_fkeyHeld;
@@ -167,6 +168,8 @@ struct Recorder {
     int fights = 0;
     // The fight scene's visit.
     bool inScene3 = false;
+    // The fight was changed from outside the game (InterruptRecord): no record of it.
+    bool interrupted = false;
     long fightFrame = 0;
     bool started = false;
     long tick = 0;
@@ -1103,6 +1106,13 @@ void BeginFight(CScene3* scene)
                                       : "");
     if (!g.options.record)
         return;
+    // OPTIONS' RECORD CPU FIGHTS off: of the game's own accord only VS HUMAN's fights are
+    // recorded; a .rep made a record of (kImport) was asked for.
+    if (!RecordCpuFights() && game->m_gameMode != 4 && r.task != kImport) {
+        LogInfo("record", "fight %d not recorded: %s, and RECORD CPU FIGHTS is off", g.fights,
+                ModeName(game->m_gameMode));
+        return;
+    }
 
     char file[320];
     snprintf(file, sizeof(file), "%s.jsonl", g.name);
@@ -1481,6 +1491,7 @@ void EnterFightScene()
     g.pad[0] = g.pad[1] = 0;
     g.paused = 0;
     g.started = false;
+    g.interrupted = false;
     g.tick = 0;
 }
 
@@ -1489,7 +1500,7 @@ void OnTickStart(CScene3* scene)
     if (!g.inScene3)
         EnterFightScene();
     g.fight = scene;
-    if (!g.started) {
+    if (!g.started && !g.interrupted) {
         if (r.active && Replays() && !r.loaded && !r.done) {
             r.loaded = ReplayLoad(scene);
             if (!r.loaded) {
@@ -2387,6 +2398,17 @@ bool RecorderFrameEnd(unsigned char* sceneRef)
     if (left)
         FinishTask(sceneRef);
     return g_tasks.over;
+}
+
+void InterruptRecord(const char* why)
+{
+    if (r.active || !g.inScene3 || g.interrupted)
+        return;
+    g.interrupted = true;
+    if (g.started) {
+        LogInfo("record", "the fight's record ends: %s", why);
+        EndFight(why);
+    }
 }
 
 void SuspendRecorder(bool suspend)

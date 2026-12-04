@@ -72,6 +72,7 @@ version, which its header lists (`modules=policy:1,routes:1,chooser:1`):
 |---|---|
 | `policy:1` | The actor of the model's policy (`efz_env.policy.EfzPolicy`'s features, embeddings and layers, or SB3's MlpPolicy), the 45 control bytes of its actions, the settings above |
 | `routes:1` | The library's routes (each combo's inputs as actions, the move it starts from and the character it was landed on: no player names), how the planner takes them, and with replanning its pool: each route from its start and from each of its join points, in the planner's order |
+| `routes:2` | Adds one recorded contact position per route-pool entry. After replaying its blind inputs on a copy, the planner reserves `route_context_keep` entries in the previous order and fills the other slots with continuations recorded in similar positions. It still simulates at most `route_per_start` library entries. Retraining a model with `export_agent(..., parts_from=original)` preserves the recorded positions. |
 | `chooser:1` | The chooser's network (a copy of the agent's features and its head) |
 
 A game refuses a file with a module, or a version of one, that it doesn't play, and says
@@ -159,7 +160,7 @@ generator of its own.
 by those agent files (a name in the agents folders, or a path).
 
 Each fight's record ([logging.md](logging.md)) names the agent that played each side, and
-the REPLAY menu's RECORDS page plays it back, the agent's side labelled as in the fight.
+the REPLAY menu's records (Tab) play it back, the agent's side labelled as in the fight.
 
 ## Its combos: the routes
 
@@ -195,7 +196,21 @@ what the agent sees then, it says what each of the library's combos of that move
 first 12) and its own play would deal, and the most promising is played from memory if it
 promises 200 HP more than its own play (`combo_net.py`'s NetPlanner); without a chooser,
 or if it says its own play, the agent plays on by itself. A later plan not done in half a
-frame (8 ms): the combo goes on with the route it is on. The copies' frames are not
+frame (8 ms): the combo goes on with the route it is on.
+
+A plan not done when it is due is chosen from the options played to their end by then
+(`Planner::Settle`), the rest of the route it is on played first. Such a plan takes a
+route only if the route still deals something from there (or more than its own play,
+where that was played), and cuts it one frame after its last hit on the copy. At a
+combo's last hit the rest of a recording deals nothing; kept, its leftover inputs held
+the agent until the combo counter cleared, 54 frames into the knockdown, and the okizeme
+was not planned ("the opponent up too soon"). On the tester's machine three plans in
+four were chosen this way on 28 and 29 November and the okizeme was planned at 53-59% of
+the knockdowns, where the builds before had 79%; with the routes' work limited the same
+way (`evaluate.py --p1-plan-budget 3500,27`) the okizeme is played at 51% of the
+knockdowns without the rule and 96% with it.
+
+The copies' frames are not
 drawn, heard, recorded or sent: no sound (`sound.cpp`), no keys (`input.cpp`, and the
 network match's function keys), no replay written, the fight recorder's tick hooks set
 aside, and when the fight is written back nothing of them is left. With `--fast` (no time
@@ -215,7 +230,7 @@ count such a route short.
 
 An agent file with the module `okiplan:1` plans what it does at its opponent's knockdowns
 as `runs/human-ayu/okiplan.py` does in evaluations (`port/agent/mix.h`; the reasons and
-the measures: docs/training-v2.md, "The planned okizeme"). Without it an agent's okizeme
+the measures: docs/training-v2-log.md, "The planned okizeme"). Without it an agent's okizeme
 is its network's, which is one low attack whoever it plays.
 
     python runs/human-ayu/oki_library.py --answers ~/data/efz-replays/oki-library.npz
@@ -232,24 +247,50 @@ way to know: each character's reversals on rising and the moves that are invinci
 their start. The file is about 5 MB larger for them.
 
 - **When.** On the frame its opponent is knocked down (as the game is), it chooses its
-  inputs for the 14 frames until it sees the knockdown, as the routes do at a hit, and
-  then `think` frames of crouching guard; the planner works in the game's spare time
-  over those frames, from where they leave the fight. A knockdown at a combo's end
+  inputs for the frames until it sees the knockdown (its `delay`), as the routes do at a
+  hit, and then `think` frames of crouching guard; the planner works in the game's spare
+  time over those frames, from where they leave the fight. A knockdown at a combo's end
   waits until the routes' plan and route are done.
+- **From the knockdown's first frames** (`okiplan:4`; each off unless set). `ready`: a
+  knockdown that comes `delay` frames or more after the hit of its own that made it is
+  one it saw coming (the hit seen, the fall watched: the tester's knockdowns begin 39
+  frames after the agent's last hit, 17 at the least in twenty), and is planned for
+  without the `delay` frames of its own play first. The plan is then due after the
+  `think` frames alone, about 150 ms of the game's spare time where a plan takes
+  100-160: one not done is drawn from the options played against every answer by then
+  (the library's are played first; the log line counts them). `lead`: the `think` frames are the
+  inputs of the library's entry whose player was nearest to where the agent is, that
+  long before the rising, instead of a guard: people are on their way from the
+  knockdown's first frame (from 220 pixels or more they jump and fly in at once), and
+  the entry is still one of the plan's options once those frames are played. `walk`
+  (pixels): where no entry is near, a walk in from further than that. The planner looks
+  these frames up on a copy on the frame the plan is asked for.
+- **Timed to the rising** (`okiplan:4`'s `meaty`, frames; off unless set). Each of the
+  library's options is first played once against a riser that guards. If its first
+  touch comes more than `meaty` frames after the riser's first free one, the entry is
+  taken from that many steps further in (the riser up that much sooner in it), where its
+  player still stood as the agent stands and had not begun the move's input. People's
+  entries touch within three frames of the rising a third of the time; one that comes
+  later loses to a button.
 - **What it tries.** The library's okizeme whose player stood where the agent stands, as
   many frames before the rising as are left (an entry is played with its recorded rising
   on the frame this opponent rises), at most `per_class` of a kind (how it comes in, how
   it is guarded, the side; a throw) and `per_plan` in all; a wait (a crouching guard
   through the rising: the bait); and its own play. Each against a riser that guards
   crouching, guards standing, reverses, jumps away, or presses a button; an answer this
-  opponent is expected to give less than `skip` of the time isn't played.
+  opponent is expected to give less than `skip` of the time isn't played. With `out`
+  (`okiplan:3`; off unless set) a riser with its back to a wall and the agent on the
+  open side jumps forward over the agent in its jump answer, with a second jump at the
+  top, instead of up-back.
 - **What it draws.** Each answer's share comes from what it has seen this opponent do on
   its wake-ups and how it guards (counted from its own late view; kept from one match to
   the next of the same seat, older matches counting 0.7 each), over a prior of the
   community's players. An option's worth is the HP it took less the HP it lost by
   `window` frames after the rising, a first hit either way counted as a combo; the draw
   is by exp(expected worth / `temperature`), or with `doubt` the mix that still does
-  well if the shares are wrong.
+  well if the shares are wrong. With `touch` (`okiplan:4`; HP) an option that met the
+  riser's guard and left nobody hit is worth that much more against that answer: the
+  turn kept, where a guarded okizeme and a wait otherwise both count nothing.
 - **Playing it.** Once it sees the knockdown and the game is where the plan expected, it
   plays what was drawn, until the inputs end or it sees itself hit. If the okizeme hits,
   the routes plan from that hit with the rest of the okizeme as one of their options.
@@ -270,15 +311,16 @@ drawn by kind, plans dropped and why, the time a plan took and the game waited, 
 it now expects of this opponent's wake-ups.
 
 A file's okizeme is carried into a file of a model trained further by `--parts-from`
-(`--keep routes chooser okiplan pressplan airthrow`, the default); `unpack_agent.py` doesn't write the
-library back as a file. A game older than the module refuses the file and says which
+(`--keep routes chooser okiplan pressplan airthrow`, the default), where
+`--okizeme-option KEY=VALUE` sets the carried planner's settings; `unpack_agent.py` doesn't
+write the library back as a file. A game older than the module refuses the file and says which
 module it doesn't play.
 
 ## Its pressure: planned from people's
 
 An agent file with the module `pressplan:1` plans what follows each of its guarded moves
 as `runs/human-ayu/pressplan.py`'s live plan does (`mix.h`'s `Press`, the okizeme's
-planner from a guard instead of a knockdown; docs/training-v2.md, "The planned
+planner from a guard instead of a knockdown; docs/training-v2-log.md, "The planned
 pressure"). Without it an agent's pressure is a low or nothing after each guard, with no
 throw.
 
@@ -319,7 +361,7 @@ okizeme's.
 
 An agent file with the module `airthrow:1` air-throws an opponent that recovers in the air
 out of its combo, when a throw catches before the recovery is over (`mix.h`'s `Catch`,
-`runs/human-ayu/airplan.py`'s sure throw; docs/training-v2.md, "The air"). An opponent
+`runs/human-ayu/airplan.py`'s sure throw; docs/training-v2-log.md, "The air"). An opponent
 that presses out of a combo in the air is free again beside the agent, and nothing
 touches it until its recovery ends, except an air throw (`src/ayu.cpp`: C with forward
 held, in the air within 100 pixels of an opponent in the air that is in no hit reaction
@@ -393,14 +435,24 @@ fight as an agent's are. This is the training's level-4 CPU with combos
 
 **The files.** One for each character, in the `cpu` folder of an agents folder
 (`agents/cpu/` in the save folder or the game's; the first by name of each character is
-the one played). `league_combos.py cpu` gathers them from the league's trained
-opponents, each the newest exploiter's model with its character's combo library
-(`league_combos.py files`):
+the one played). The Hub has the 22 of 20 November in its `cpu` folder, and its card
+says how to set them up:
+
+```sh
+hf download sakuya9t/efz --include "cpu/*" --local-dir agents   # into agents/cpu/
+python runs/hub.py download cpu                                  # the same
+```
+
+`league_combos.py cpu` gathers them from the league's trained opponents, each the newest
+exploiter's model with its character's combo library (`league_combos.py files`), and
+`hub.py upload --into cpu` sends them up:
 
 ```sh
 python runs/human-ayu/league_combos.py cpu --out ~/dev/efz/tmp/cpu-combos
 #   kano: kano/exploiter18/combos.efzagent -> .../cpu-combos/kano.efzagent (5.2 MB)
 #   ...  (22 characters on 20 November: all but Kanna, Mizuka and Nayuki's other form)
+python runs/hub.py upload --into cpu ~/dev/efz/tmp/cpu-combos/*.efzagent \
+    --names ~/data/efz-replays/player_names.csv   # (edit runs/hub-card.md's list with it)
 ```
 
 A character with no file there keeps the CPU's own combos; the log says so at the fight.
@@ -435,12 +487,9 @@ match has no CPU, and a record being watched or converted runs none of this.
 
 **The setting** is in `options.ini` in the save folder (`cpu_combos=1`), not in
 `key.ini`: that file is the original's, which config.exe and EfzRevival also read and
-write. `--cpu-combos on` or `off` sets it for one run. On the OPTIONS page the row is
-CPUコンボ, なし / あり, after CPU難易度; the rows are 16 pixels apart instead of 18 to make
-room for it (src/scene6.cpp). Its letters are the page's own (CPU from CPU難易度, コンボ
-from the character record page's 最大コンボ数) and, for なし and あり, which no picture of
-the game has, glyphs drawn in the page's colours (port/options.cpp). With pictures other
-than 4.02's (a translation patch), the row's text is written over it in SDL's font.
+write. `--cpu-combos on` or `off` sets it for one run. In OPTIONS it is CPU COMBO on the
+fourth page, NATIVE (Tab or C turns the pages: the game's own first, then EfzRevival's
+two, then the native game's; [native.md](native.md), "OPTIONS").
 
 Measured on 20 November (this Linux machine; VS CPU, Akane's file against an idle
 Nagamori): with no time limit on the plans (`--fast`), the combos' damage rose with the
@@ -533,7 +582,7 @@ included); in real time at level 4, 51 plans in a minute's fight, a route played
   `--okizeme`, `--pressure` and `--air-throw`, the planned okizeme and pressure and the
   catch; not `oki` (people's okizeme played by a second network), routes chosen by the
   chooser alone (`by: chooser`), or `airplan`'s and `jumpplan`'s options tried against
-  answers (measured in evaluations only: docs/training-v2.md, "The air").
+  answers (measured in evaluations only: docs/training-v2-log.md, "The air").
 - **A real EfzRevival 1.02h peer**: the network matches above are this game against
   itself.
 - **A controller's button** for F5 and F6: the keyboard only.

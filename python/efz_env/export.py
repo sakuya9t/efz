@@ -77,17 +77,21 @@ MODULES = {'policy': 1, 'routes': 1, 'chooser': 1, 'okiplan': 1, 'pressplan': 1,
            'airthrow': 1, 'rise': 1, 'risk': 1}
 # A module's later version, written only for a file that uses what it added (so a file
 # without is one every game that plays the first version still loads): the keys that
-# make it so. okiplan:2: the riser's guard by sight, the bait's worth; pressplan:2: the
-# guard by sight.
-LATER = {'okiplan': (2, ('oki_sight', 'oki_bait')), 'pressplan': (2, ('press_sight',))}
+# make it so, version by version. okiplan:2: the riser's guard by sight, the bait's worth;
+# okiplan:3: a cornered riser's jump out; okiplan:4: the library's options re-timed to
+# touch as the riser gets up; pressplan:2: the guard by sight.
+LATER = {'routes': ((2, ('route_context_keep',)),),
+         'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',)), (4, ('oki_meaty', 'oki_touch', 'oki_walk', 'oki_lead', 'oki_ready'))),
+         'pressplan': ((2, ('press_sight',)),)}
 
 
 def _versions(modules, keys):
     """The header's modules with each's version: LATER's where the file has its keys."""
     out = []
     for m in modules:
-        version, added = LATER.get(m, (MODULES[m], ()))
-        out.append(f'{m}:{version if any(k in keys for k in added) else MODULES[m]}')
+        version = max([v for v, added in LATER.get(m, ()) if any(k in keys for k in added)],
+                      default=MODULES[m])
+        out.append(f'{m}:{version}')
     return ','.join(out)
 TRAIN = 1  # the training part's version (key train)
 # PPO's settings a file keeps (train.sb3) and unpack_agent makes the model with.
@@ -136,8 +140,9 @@ def load_routes(path):
 # spare time affords.
 OKI_OPTIONS = dict(per_plan=6, per_class=2, window=45, wait=40, tolerance=24,
                    temperature=200.0, doubt=0.0, hit_worth=1300.0, hurt_worth=1200.0,
-                   prior=6.0, decay=0.7, skip=0.0, think=0, sight=0, bait=0.0)
-OKI_LATER = ('sight', 'bait')  # (okiplan:2's: written only where they are not 0)
+                   prior=6.0, decay=0.7, skip=0.0, think=0, sight=0, bait=0.0, out=0, meaty=0,
+                   touch=0.0, walk=0, lead=0, ready=0)
+OKI_LATER = ('sight', 'bait', 'out', 'meaty', 'touch', 'walk', 'lead', 'ready')  # (okiplan:2's to 4's: written only where they are not 0)
 WAKE_HOLD = 3  # runs/human-ayu/advantages.py's: the steps a riser's reversal button is held
 
 
@@ -257,7 +262,10 @@ AIR_OPTIONS = dict(near=320)
 # at `high`; decay: what the counts keep into the next match). land (1): under an attacker
 # in the air the standing guard only until its landing, predicted from the view, has
 # passed, then the crouching one; sight: the steps late the guard's height is chosen
-# from (0: the agent's delay). recoil (steps; 0: off): from where it sees its move
+# from (0: the agent's delay). hold (steps; 0: off): a rising guarded through goes on
+# guarding by sight after it sees itself up, for at most that many steps, while the
+# attacker goes on (in a move of its own or in the air within fly), until gap steps
+# without that. recoil (steps; 0: off): from where it sees its move
 # recoil-guarded within recoil_near pixels, nothing held until recoil_press steps after
 # the recoil guard and then the guard by sight, for at most that many steps (until it
 # sees the opponent free for recoil_gap steps, a guard of its own touched starting the
@@ -269,11 +277,23 @@ AIR_OPTIONS = dict(near=320)
 # at recoil_high. recoil_punish ('0x1,0x4,0x5,0x25': control bytes; '': none): what it
 # plays after its own recoil guard on the ground with the opponent in a move within
 # recoil_punish_near pixels, the last input recoil_punish_at steps after that guard.
+# press (steps; 0: off): the guard under pressure. A string (a guard of its own on the
+# ground it sees touched) that is held is guarded on by sight until press steps after
+# the last guard it sees (or the opponent hit, or further than press_near pixels for
+# press_gap steps); held by the match's record: of its exits (a move or a jump seen
+# within press_exit steps of a guard) those after which it saw itself hit within
+# press_soon steps less those after which it saw the opponent hit first, an exit, over
+# a prior (press_lost, weighing press_prior exits); less the share of its held strings it
+# was hit or thrown in, over a prior (press_open); none where that is press_low, all at
+# press_high, never more than 1 - press_free of them.
 RISE_OPTIONS = dict(prior=2.0, meaty=0.56, low=0.3, high=0.6, near=0.0, fly=200.0, decay=0.7,
-                    land=0, sight=0, recoil=0, recoil_near=240.0, recoil_gap=8, recoil_press=22,
+                    land=0, sight=0, hold=0, gap=8, recoil=0, recoil_near=240.0, recoil_gap=8, recoil_press=22,
                     recoil_clear=1, recoil_steady=12, recoil_let=0, recoil_prior=2.0,
                     recoil_counter=0.6, recoil_low=0.3, recoil_high=0.6, recoil_soon=34,
-                    recoil_punish='', recoil_punish_near=48.0, recoil_punish_at=22)
+                    recoil_punish='', recoil_punish_near=48.0, recoil_punish_at=22,
+                    press=0, press_near=200.0, press_gap=8, press_exit=30, press_soon=50,
+                    press_prior=4.0, press_lost=0.1, press_low=-0.05, press_high=0.15,
+                    press_open=0.15, press_free=0.34)
 
 
 # Its raw specials by their accounts, as the game plays them (port/agent/policy.h's Risk;
@@ -285,10 +305,10 @@ RISE_OPTIONS = dict(prior=2.0, meaty=0.56, low=0.3, high=0.6, near=0.0, fly=200.
 # is; 0: they are played as chosen); and `moves`: {a move's action: its prior, HP a use}.
 # `jump` (HP; not given: no account): the jump at the opponent by how it has paid in the
 # match, its account starting there and counting as jump_prior jumps; jump_window (steps a
-# jump is followed for), jump_temperature, jump_near (pixels).
+# jump is followed for), jump_temperature, jump_near (pixels), jump_hold (steps a stop lasts).
 RISK_OPTIONS = dict(prior=4.0, temperature=75.0, window=180, look=10, look_down=50, decay=0.7,
                     ahead=0, jump_prior=6.0, jump_temperature=100.0, jump_window=130,
-                    jump_near=400.0)
+                    jump_near=400.0, jump_hold=0)
 
 
 def load_press(path):
@@ -688,7 +708,7 @@ def _carried(path, keep):
     fmt, keys, tensors = read_agent(path)
     has = _modules(keys, fmt)
     modules, out_keys, out_tensors = [], {}, []
-    prefixes = {'routes': ('routes', 'route_', 'source.library', 'source.marks'),
+    prefixes = {'routes': ('routes', 'route_', 'source.library', 'source.marks', 'source.route_records'),
                 'chooser': ('chooser_', 'source.chooser'),
                 'okiplan': ('oki_', 'source.okizeme'),
                 'pressplan': ('press_', 'source.pressure'),
@@ -781,7 +801,9 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
     that file's.
     okiplan: its planned okizeme (the module okiplan:1, port/agent/mix.h): {'library': an
     okizeme library (oki_library.py's .npz, its .answers.json beside it) or its entries,
-    'answers': those answers if not from the file, and OKI_OPTIONS' keys}. pressplan: its
+    'answers': those answers if not from the file, and OKI_OPTIONS' keys}; without
+    'library': OKI_OPTIONS' keys alone, set on the planned okizeme parts_from carries.
+    pressplan: its
     planned pressure (pressplan:1), the same with a pressure library
     (pressure_library.py's) and PRESS_OPTIONS' keys. airthrow: its air throw of an opponent's
     air recovery (airthrow:1: no library), AIR_OPTIONS' keys ({} for the defaults). rise:
@@ -826,6 +848,16 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
             raise ValueError('parts_from: the routes and chooser of that file, or a library '
                              'and chooser given, not both')
         carried = _carried(parts_from, keep)
+    oki_over = None  # (settings alone: for the planned okizeme parts_from carries)
+    if okiplan is not None and 'library' not in okiplan:
+        if 'okiplan' not in carried[0]:
+            raise ValueError("okiplan: settings without a library are for the planned "
+                             "okizeme parts_from carries")
+        unknown = sorted(set(okiplan) - set(OKI_OPTIONS))
+        if unknown:
+            raise ValueError(f"okiplan: no option {', '.join(unknown)} "
+                             f"({', '.join(OKI_OPTIONS)})")
+        oki_over, okiplan = okiplan, None
     features, feature_tensors, activation, layers, out = _actor(policy)
     from .policy import OPP_ACTION, OPP_CHAR, SELF_ACTION, SELF_CHAR, ACTIONS, CHARACTERS
     for part, given in (('okiplan', okiplan), ('pressplan', pressplan), ('airthrow', airthrow),
@@ -946,6 +978,11 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
             raise ValueError('parts_from: routes are for an agent deciding every frame, with '
                              'a delay and its input history')
         keys.update(carried[1])
+        for k, v in (oki_over or {}).items():
+            if k in OKI_LATER and float(v) == 0:
+                keys.pop(f'oki_{k}', None)
+            else:
+                keys[f'oki_{k}'] = int(v) if isinstance(OKI_OPTIONS[k], int) else repr(float(v))
         if ending is not None and 'routes' in carried[0]:
             keys['route_ending'] = int(ending)  # (a planner's setting, not a part)
         route_tensors = carried[2]
@@ -1641,7 +1678,11 @@ class NativeAgent:
         plan may take `cost` frames on copies (one of its own play's counts `own`; 0: no
         limit), and one not done by then is chosen from the options played so far (settle)
         or dropped whole. stats()'s route_late and route_settled count them. The user's
-        machine, 16-19 November: about 7,700 at own 27 (26% of the plans late)."""
+        machine, 16-19 November: about 7,700 at own 27 (26% of the plans late); 28-29
+        November, with the wider networks: about 3,500 (three in four). Its okizeme plans
+        are limited the same way (cost / delay a frame each has before it is due): one not
+        done is dropped (oki_late), or with okiplan:4's settings drawn from the options
+        played by then."""
         f = getattr(self._lib, 'efz_env_agent_plan_budget', None)
         if f is None:
             raise RuntimeError('efz_env: this library has no plan budget: rebuild it')
@@ -1671,8 +1712,15 @@ class NativeAgent:
             names = ('rise_knockdowns', 'rise_met', 'rise_guarded', 'rise_steps', 'rise_stood',
                      'rise_chance', 'rise_seen', 'rise_on', 'rise_landed', 'rise_recoils',
                      'rise_recoil_steps', 'rise_recoil_cleared', 'rise_recoil_answered',
-                     'rise_recoil_chance', 'rise_recoil_punished')
+                     'rise_recoil_chance', 'rise_recoil_punished', 'rise_held')
             out.update(zip(names, [int(x) for x in v]))
+            if hasattr(self._lib, 'efz_env_agent_press_stats'):  # its guard under pressure (rise_press)
+                v = (ctypes.c_int32 * 8)()
+                self._lib.efz_env_agent_press_stats(self._h, v)
+                out.update(zip(('rise_strings', 'rise_strings_held', 'rise_press_steps', 'rise_exits',
+                                'rise_exits_caught', 'rise_press_chance', 'rise_exits_won',
+                                'rise_holds_opened'),
+                               [int(x) for x in v]))
         if hasattr(self._lib, 'efz_env_agent_risk_stats') and getattr(self, 'risk', False):
             v = (ctypes.c_int32 * 16)()  # its raw specials (risk:1), and its jumps' account
             self._lib.efz_env_agent_risk_stats(self._h, v)
@@ -1725,6 +1773,14 @@ class NativeAgent:
         v = np.ascontiguousarray(view, np.float32)
         return int(self._lib.efz_env_agent_step(self._h, v.ctypes.data, int(bool(actionable)),
                                             int(self.deterministic)))
+
+    def played(self, controls):
+        """Replace the most recent decision in the player's input history with the
+        relative control byte actually sent to the game."""
+        record = getattr(self._lib, 'efz_env_agent_played', None)
+        if record is None:
+            raise RuntimeError('Rebuild the headless library to record externally supplied inputs')
+        record(self._h, int(controls))
 
     @property
     def last_action(self):
