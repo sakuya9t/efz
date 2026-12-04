@@ -93,9 +93,9 @@ if (-not $configured) {
         Die 'CMake could not set up the build (above)'
     }
 }
-# The game and its test; the headless library and tools have a build of their own
+# The game and its tests; the headless library and tools have a build of their own
 # (docs/headless.md).
-& $cmake --build $build --config RelWithDebInfo --target efz efz-convert efz-x87-test efz-netplay-test --parallel
+& $cmake --build $build --config RelWithDebInfo --target efz efz-convert efz-x87-test efz-netplay-test efz-revival-test --parallel
 if ($LASTEXITCODE -ne 0) {
     Die 'the build failed (above)'
 }
