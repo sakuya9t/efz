@@ -1,0 +1,150 @@
+# A release: the native game and its replay tool (efz, efz-convert) for each platform
+# the native workflow builds, packed with what they need to run, published as the GitHub
+# release of a version tag. Pushing a tag v* starts it; the tag's annotation is the
+# release's title (its first line) and notes (the rest). The builds are the compat job's
+# (CMake, RelWithDebInfo, the same runners), and the game's tests run on them first:
+# a release is made only when every platform built and passed. Run it by hand
+# (workflow_dispatch) with an existing tag to build again; the files of a release that
+# exists already are replaced. A push to a branch that changes this file or
+# tools/release builds and packs everything as a release would, and publishes nothing.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['**']
+    paths: ['.github/workflows/release.yml', 'tools/release/**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The tag to release (it must exist)'
+        required: true
+
+env:
+  # The version the files are named for and what is built: a tag, or (a branch's
+  # trial) "test" and the pushed commit.
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'test' }}
+  REF: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || github.sha }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: windows-x64
+            os: windows-2022
+          - name: macos-arm64
+            os: macos-15
+          - name: macos-x64
+            os: macos-15-intel
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # As the native workflow's.
+          sudo apt-get install -y ninja-build \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libdecor-0-dev libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
+            libibus-1.0-dev
+      - name: Build
+        run: |
+          cmake -S . -B build/release -DCMAKE_BUILD_TYPE=RelWithDebInfo -Wno-dev
+          cmake --build build/release --config RelWithDebInfo --parallel 4 \
+            --target efz efz-convert efz-x87-test efz-netplay-test efz-revival-test
+      - name: Test
+        run: ctest --test-dir build/release --build-config RelWithDebInfo --output-on-failure --label-exclude headless
+      # One folder, efz-<tag>-<platform>, with the programs, the README (tools/release)
+      # and the libraries' licences (docs/third-party.md asks that it go with them).
+      - name: Pack
+        run: |
+          dir="efz-$TAG-${{ matrix.name }}"
+          out="pack/$dir"
+          mkdir -p "$out"
+          sed -e "s|@VERSION@|$TAG|" -e "s|@PLATFORM@|${{ matrix.name }}|" \
+            tools/release/README.txt > "$out/README.txt"
+          cp docs/third-party.md "$out/THIRD-PARTY.md"
+          case "$RUNNER_OS" in
+          Linux)
+            cp build/release/efz build/release/efz-convert "$out/"
+            tar -C pack -czf "$dir.tar.gz" "$dir"
+            ;;
+          macOS)
+            # Signed ad hoc, whole: the linker signs only the executable on arm64, and
+            # nothing on x64. No developer's identity, so the README's quarantine note.
+            for app in efz efz-convert; do
+              ditto "build/release/$app.app" "$out/$app.app"
+              codesign --force --deep --sign - "$out/$app.app"
+              codesign --verify --deep --strict "$out/$app.app"
+            done
+            (cd pack && ditto -c -k --keepParent "$dir" "../$dir.zip")
+            ;;
+          Windows)
+            for p in efz efz-convert; do
+              cp "build/release/RelWithDebInfo/$p.exe" "build/release/RelWithDebInfo/$p.pdb" "$out/"
+            done
+            # The C++ runtime the programs import (MSVCP140, VCRUNTIME140, _1), beside
+            # them, from the Visual Studio that built them: Microsoft lets these go with
+            # a program, and a machine without the redistributable runs it then.
+            vs=$(cygpath -u "$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
+                 -latest -products '*' -property installationPath)")
+            ver=$(tr -d '[:space:]' < "$vs/VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt")
+            crt=$(ls -d "$vs/VC/Redist/MSVC/$ver/x64/"Microsoft.VC14*.CRT | tail -n 1)
+            for dll in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+              cp "$crt/$dll" "$out/"
+            done
+            (cd pack && 7z a -tzip "../$dir.zip" "$dir" > /dev/null)
+            ;;
+          esac
+          ls -l efz-*.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            efz-*.tar.gz
+            efz-*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] || { echo "::error::$TAG is not an annotated tag"; exit 1; }
+          title=$(git tag -l --format='%(contents:subject)' "$TAG")
+          git tag -l --format='%(contents:body)' "$TAG" > notes.md
+          (cd dist && sha256sum efz-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "$title" --notes-file notes.md
+          fi

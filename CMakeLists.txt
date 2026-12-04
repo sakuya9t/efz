@@ -10,6 +10,9 @@
 #   cmake -B build-native -G Ninja && cmake --build build-native
 #   build-native/efz --data /path/to/EFZ
 cmake_minimum_required(VERSION 3.16)
+# The oldest macOS the programs start on; without it, the build machine's SDK's version
+# (a build on macOS 15 would start on nothing older). Before project(), which reads it.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "The oldest macOS the programs run on")
 project(efz LANGUAGES C CXX)
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)

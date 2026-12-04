@@ -58,8 +58,13 @@ key to it: CI gets that from a secret ([docs/compat.md](docs/compat.md), "In CI"
 
 ## Playing
 
-One command builds the game from this checkout, as far as anything changed, and starts
-it:
+The [releases](https://github.com/sakuya9t/efz/releases) hold the game and its replay
+tool built for Windows (x64), macOS (Apple silicon, Intel) and Linux (x64, arm64), each
+with a README on starting it. Built by `.github/workflows/release.yml` when a version
+tag is pushed.
+
+From the source, one command builds the game from this checkout, as far as anything
+changed, and starts it:
 
 ```sh
 tools/run.sh --data /path/to/EFZ           # Linux, macOS
