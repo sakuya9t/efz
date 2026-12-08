@@ -1,0 +1,67 @@
+# Builds mods/CpuCombo (an EfzModManager mod for efz.exe 4.02; its README.md) with the
+# compilers it supports: Visual Studio 2022 for x86 (its vs2022-x86 preset, as
+# EfzModManager builds) and MinGW-w64 i686 (mingw-x86, as scripts/build.sh does in the
+# efz-native image), and packages each into a zip as its scripts do. The DLL runs only
+# inside efz.exe: its tests (scripts/test.sh, scripts/nettest.sh) need the game, wine and
+# docker, and are run by hand.
+name: cpucombo
+
+on:
+  push:
+    paths:
+      - 'mods/CpuCombo/**'
+      - 'port/agent/**'
+      - 'src/efz.h'
+      - '.github/workflows/cpucombo.yml'
+  pull_request:
+    paths:
+      - 'mods/CpuCombo/**'
+      - 'port/agent/**'
+      - 'src/efz.h'
+      - '.github/workflows/cpucombo.yml'
+  workflow_dispatch:
+
+jobs:
+  msvc:
+    name: windows-msvc-x86
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        working-directory: mods/CpuCombo
+        run: |
+          cmake --preset vs2022-x86
+          cmake --build --preset vs2022-x86 --config Release
+      - name: Package
+        working-directory: mods/CpuCombo
+        shell: pwsh
+        run: ./scripts/package.ps1 -Preset vs2022-x86
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CpuCombo-msvc-x86
+          path: mods/CpuCombo/dist/*.zip
+
+  mingw:
+    name: linux-mingw-i686
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-mingw-w64-i686-win32 binutils-mingw-w64-i686
+      - name: Build
+        working-directory: mods/CpuCombo
+        run: |
+          cmake --preset mingw-x86
+          cmake --build --preset mingw-x86
+          # Nothing but Windows' own DLLs at run time.
+          i686-w64-mingw32-objdump -p build/mingw-x86/CpuCombo.dll | grep 'DLL Name' | tee imports.txt
+          ! grep -viE 'KERNEL32|msvcrt|USER32|ADVAPI32' imports.txt
+      - name: Package
+        working-directory: mods/CpuCombo
+        run: scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CpuCombo-mingw-i686
+          path: mods/CpuCombo/dist/*.zip

@@ -497,6 +497,13 @@ level, a mean of 400, 489, 688 and 1,244 HP from level 1 to 4 (the CPU's first h
 included); in real time at level 4, 51 plans in a minute's fight, a route played in 48,
 49 of them chosen from the routes played by then, the game waiting 8 ms a plan.
 
+**In the original game.** [mods/CpuCombo](../mods/CpuCombo/README.md) is this for
+`efz.exe` 4.02, with EfzRevival 1.02h or without: an EfzModManager mod, a 32-bit DLL that
+compiles this code (`port/agent`) against `src/efz.h`'s 32-bit layouts and hooks the
+fight's frame, the players' input read and the frame wait. Its level and settings are
+in `mods/CpuCombo/CpuCombo.ini`, and it reads the same files (`agents/cpu/` in its own
+folder or the game's). The mod writes no fight records.
+
 ## Checking it
 
 - `python/tests/test_agents.py`: an exported EfzPolicy and an exported MlpPolicy give the

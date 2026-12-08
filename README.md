@@ -162,6 +162,10 @@ from the league's trained opponents. The CPU keeps its own neutral and guard and
 its opponent is in a hit reaction. Its level sets the combos' damage: level 4 the most
 damaging the planner finds at the hit, level 1 a quarter of that.
 
+The original game gets the same as an [EfzModManager](https://github.com/fishshapedfish/EfzModManager)
+mod: [mods/CpuCombo](mods/CpuCombo/README.md), a DLL for `efz.exe` 4.02 (with EfzRevival
+1.02h or without) that reads the same files.
+
 [docs/agents.md](docs/agents.md) has what goes in the file, how the game plays it, the
 CPU's combos, and what keeps an agent's side of a network match compatible.
 

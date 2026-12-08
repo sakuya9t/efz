@@ -1,0 +1,33 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "vs2022-x86",
+      "displayName": "Visual Studio 2022, x86",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "vs2019-x86",
+      "displayName": "Visual Studio 2019, x86",
+      "generator": "Visual Studio 16 2019",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "mingw-x86",
+      "displayName": "MinGW-w64 i686 (cross-compiling)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/mingw-i686.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "vs2022-x86", "configurePreset": "vs2022-x86" },
+    { "name": "vs2019-x86", "configurePreset": "vs2019-x86" },
+    { "name": "mingw-x86", "configurePreset": "mingw-x86" }
+  ]
+}
