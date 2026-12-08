@@ -33,6 +33,11 @@ machine's loopback, each checked from both ends.
         --revival DIR                   Revival's files (default $REVIVAL_DIR, else
                                         ~/.local/share/efz-decomp/revival/1.02h); they
                                         must be 1.02h's, unchanged
+        --mods DIR                      an EfzModManager install (its dinput.dll,
+                                        EfzModManager.ini and mods folder) copied into
+                                        Revival's game folder: efz.exe plays the match
+                                        with those mods loaded (mods/CpuCombo's
+                                        scripts/nettest.sh)
     tools/nettest.py idle               the host's --idle-timeout (8 s here), two native
                                         games: (play) the joiner presses keys at random
                                         into a fight, then nothing, and the host must end
@@ -563,6 +568,8 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
     name = f'revival-{host}-hosts' + (f'-lag{lag.replace(":", "+")}' if lag else '')
     if args.results:
         name = 'revival-results' + (f'-lag{lag.replace(":", "+")}' if lag else '')
+    if args.mods:
+        name += '-mods'
     folder = os.path.join(work, name)
     shutil.rmtree(folder, ignore_errors=True)
     game = os.path.join(folder, 'game')
@@ -577,6 +584,16 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
     shutil.copyfile(os.path.join(efz, 'efz.exe'), os.path.join(game, 'efz.exe'))
     for f in REVIVAL_SHA256:
         shutil.copyfile(os.path.join(revival, f), os.path.join(game, f))
+    if args.mods:
+        for entry in os.listdir(args.mods):
+            dest = os.path.join(game, entry)
+            if os.path.lexists(dest):
+                os.remove(dest)  # a link to EFZ_DIR's: never written through
+            src = os.path.join(args.mods, entry)
+            if os.path.isdir(src):
+                shutil.copytree(src, dest)
+            else:
+                shutil.copyfile(src, dest)
     # The host's port. Revival binds its Port when joining too (Network::init), so as
     # the joiner on the host's machine it takes another.
     port = 10800
@@ -598,7 +615,8 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
     rng = random.Random(seed)
     frames = 64 * 600
     env = {'WINEPREFIX': '/wine', 'WINEDEBUG': '-all', 'DISPLAY': ':99',
-           'WINEDLLOVERRIDES': 'ddraw=n,b', 'EFZ_DIR': efz, 'HOST': host, 'PORT': str(port),
+           'WINEDLLOVERRIDES': 'ddraw=n,b' + (';dinput=n,b' if args.mods else ''),
+           'EFZ_DIR': efz, 'HOST': host, 'PORT': str(port),
            'SEED': str(seed % 32768), 'KEYS': key_script(rng, frames), 'FRAMES': str(frames),
            'FIGHT': str(args.fight), 'LAG': lag or ''}
     if args.results:
@@ -641,7 +659,8 @@ def revival_match(args, efz, exe, work, host, lag, seed, revival):
     # native game's first.
     theirs = sorted(os.path.join(game, 'replay', 'netplay', f)
                     for f in os.listdir(os.path.join(game, 'replay', 'netplay')))
-    lines = [f'{host} hosts, lag {lag or "none"}, seed {seed}', ours.summary(),
+    lines = [f'{host} hosts, lag {lag or "none"}, seed {seed}'
+             + (f', mods from {args.mods}' if args.mods else ''), ours.summary(),
              f'Revival: P{3 - ours.side if ours.side else "?"}, checked {len(checked)} times, '
              f'frames up to {max(checked) if checked else "-"}, '
              f'{"ERROR" if "ERROR:" in net else "no errors"}; {len(theirs)} replay(s)']
@@ -948,6 +967,7 @@ def main():
             p.add_argument('--results', metavar='AGENT')
             p.add_argument('--revival', default=os.environ.get('REVIVAL_DIR') or os.path.expanduser(
                 '~/.local/share/efz-decomp/revival/1.02h'))
+            p.add_argument('--mods')
     args = ap.parse_args()
     efz = os.environ.get('EFZ_DIR')
     if not efz or not os.path.isdir(efz):
@@ -983,6 +1003,10 @@ def main():
                             os.path.join(REPO, 'toolchain', 'revival-test.Dockerfile'),
                             os.path.join(REPO, 'toolchain')], check=True)
         hosts = [args.host] if args.host else ['revival', 'native']
+        if args.mods:
+            if not os.path.isfile(os.path.join(args.mods, 'dinput.dll')):
+                sys.exit(f'tools/nettest.py: --mods: no dinput.dll in {args.mods}')
+            args.mods = os.path.abspath(args.mods)
         if args.results:
             if not os.path.isfile(args.results):
                 sys.exit(f'tools/nettest.py: --results: no {args.results}')
