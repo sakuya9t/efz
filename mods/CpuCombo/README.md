@@ -90,26 +90,84 @@ code is the native game's own (`port/agent`), compiled into the DLL.
 
 ## Build from source
 
-From this folder, with Visual Studio 2019 or 2022 (Desktop C++ with the x86 tools) and CMake 3.24+:
+The DLL builds from inside this repository, not from the `mods/CpuCombo` folder alone: it
+compiles the native game's agent code (`port/agent/`) and the game's declarations
+(`src/efz.h`) from the repository's root. The build is x86 (32-bit) only, as `efz.exe` is:
+CMake stops at configure time on anything else. The DLL links its C++ runtime statically and
+needs only Windows' own DLLs, so there is nothing to install with it.
+
+### Windows: Visual Studio
+
+Requirements: Visual Studio 2022 or 2019 with the **Desktop development with C++** workload,
+including the x86 build tools, and CMake 3.24+ (the one bundled with Visual Studio works). From
+any shell (no Developer Command Prompt needed):
 
 ```
+cd mods\CpuCombo
 cmake --preset vs2022-x86
 cmake --build --preset vs2022-x86 --config Release
 ```
 
-(or `vs2019-x86`). The DLL lands at `build/<preset>/Release/CpuCombo.dll`. It links the C++
-runtime statically, so there's nothing to install with it.
+With Visual Studio 2019:
 
-On Linux, MinGW-w64 i686 cross-compiles it: `scripts/build.sh` in the repository's `efz-native`
-docker image, or `cmake --preset mingw-x86 && cmake --build --preset mingw-x86` with the
-toolchain installed. The output is `build/mingw-x86/CpuCombo.dll`.
+```
+cd mods\CpuCombo
+cmake --preset vs2019-x86
+cmake --build --preset vs2019-x86 --config Release
+```
 
-The build is x86 only: `efz.exe` is 32-bit. CMake stops at configure time on anything else.
+The DLL lands at `mods\CpuCombo\build\<preset>\Release\CpuCombo.dll`.
 
-Packaging: `pwsh scripts/package.ps1 [-Preset vs2022-x86] [-Agents DIR]` (Windows) or
-`scripts/package.sh [--agents DIR]` (Linux, the MinGW build) makes `dist/CpuCombo-<version>.zip`.
-It is laid out to extract next to `efz.exe`. With an agents folder, the zip carries its
-`*.efzagent` files in `mods/CpuCombo/agents/cpu/`.
+### Linux: MinGW-w64 (cross-compiling)
+
+With docker, in the repository's `efz-native` image (built from `toolchain/native.Dockerfile` the
+first time):
+
+```sh
+cd mods/CpuCombo
+scripts/build.sh
+```
+
+Without docker, with the MinGW-w64 i686 toolchain installed (Debian and Ubuntu package names):
+
+```sh
+sudo apt install cmake ninja-build g++-mingw-w64-i686-win32 binutils-mingw-w64-i686
+cd mods/CpuCombo
+cmake --preset mingw-x86
+cmake --build --preset mingw-x86
+```
+
+Either way the DLL lands at `mods/CpuCombo/build/mingw-x86/CpuCombo.dll`.
+
+### The release zip
+
+The zip extracts next to `efz.exe` (`mods/CpuCombo/...`) and lands at
+`mods/CpuCombo/dist/CpuCombo-<version>.zip`:
+
+```sh
+scripts/package.sh                          # Linux, from the MinGW build
+scripts/package.sh --agents DIR             # with DIR's *.efzagent files in agents/cpu/
+```
+
+```
+pwsh scripts/package.ps1                    # Windows, from the vs2022-x86 build
+pwsh scripts/package.ps1 -Preset vs2019-x86 -Agents DIR
+```
+
+Without an agents folder, the zip's `agents/cpu/` holds only a note on where to get the files.
+
+### Installing a build
+
+Next to `efz.exe`, with EfzModManager installed (its `dinput.dll` and `EfzModManager.ini`):
+
+1. Copy `CpuCombo.dll` and `mods/CpuCombo/CpuCombo.ini` into the game's `mods/CpuCombo/`.
+2. Put the character files in `mods/CpuCombo/agents/cpu/`. To download them, run this in the
+   game's folder:
+   `hf download sakuya9t/efz --include "cpu/*" --local-dir mods/CpuCombo/agents`.
+3. Add `CpuCombo=1` under `[Mods]` in `EfzModManager.ini`.
+
+When the game starts, `mods/CpuCombo/CpuCombo.log` should have a `hooks in:` line. If it doesn't,
+the log says why.
 
 ## Tests
 

@@ -504,6 +504,28 @@ fight's frame, the players' input read and the frame wait. Its level and setting
 in `mods/CpuCombo/CpuCombo.ini`, and it reads the same files (`agents/cpu/` in its own
 folder or the game's). The mod writes no fight records.
 
+Building the DLL needs the whole repository (it compiles `port/agent` and `src/efz.h`) and an
+x86 target. On Windows with Visual Studio 2022 (or `vs2019-x86` with 2019):
+
+```
+cd mods\CpuCombo
+cmake --preset vs2022-x86
+cmake --build --preset vs2022-x86 --config Release   # build\vs2022-x86\Release\CpuCombo.dll
+```
+
+On Linux, cross-compiled with MinGW-w64:
+
+```sh
+cd mods/CpuCombo
+scripts/build.sh                                     # in the efz-native docker image
+# or, with the toolchain installed (apt install cmake ninja-build
+# g++-mingw-w64-i686-win32 binutils-mingw-w64-i686):
+cmake --preset mingw-x86 && cmake --build --preset mingw-x86
+# either way: build/mingw-x86/CpuCombo.dll; scripts/package.sh makes the release zip
+```
+
+Its README's "Build from source" has the packaging and installing steps.
+
 ## Checking it
 
 - `python/tests/test_agents.py`: an exported EfzPolicy and an exported MlpPolicy give the
