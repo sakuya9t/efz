@@ -2608,6 +2608,107 @@ class Reactions(unittest.TestCase):
 
 
 @unittest.skipIf(not DATA or not os.path.isdir(DATA or ''), 'no game data: set EFZ_DATA')
+class WayIn(unittest.TestCase):
+    """The game's way in (policy.h's Approach, the module approach:1) on what an agent sees:
+    against a character named it walks forward from range, guards a shot that should be on
+    it by now and the move that sends one, and presses down + B from its reach."""
+
+    HISTORY, DELAY, KANO = 4, 5, 20
+    SELF_X, OPP_X, SELF_ACT, OPP_ACT, OPP_CHAR, SELF_HITSTUN, DX, SELF_HITS = 13, 45, 18, 50, 66, 20, 4, 30
+    OBJECTS = 120
+
+    def view(self, rng, apart=320, **cols):
+        v = rng.random(OBS_DIM).astype(np.float32)  # (noise: its own play presses many things)
+        v[[2, 3, 20, 52, 30, 62, 39, 71, self.SELF_ACT, self.OPP_ACT]] = 0
+        v[self.OBJECTS:self.OBJECTS + 48:6] = 0  # (none of the opponent's objects out)
+        v[self.OPP_CHAR] = self.KANO
+        v[self.SELF_X], v[self.OPP_X], v[self.DX] = 0, apart / 320, apart / 640
+        for k, x in cols.items():
+            v[getattr(self, k.upper())] = x
+        return v
+
+    def shot(self, v, x, speed):
+        """v with one of the opponent's shots x pixels in front, coming at speed pixels a
+        step (observe.cpp's WriteObjects: x from the viewer / 320, vx / 20, and an object
+        moves 3 pixels a step for each 1 of its vx)."""
+        v[self.OBJECTS:self.OBJECTS + 6] = [1, x / 320, 0, speed / 60, 0, 1]
+        return v
+
+    def play(self, folder, path, name, views, **approach):
+        out = os.path.join(folder, name + '.efzagent')
+        export_agent(path, out, check=False, approach=approach or None)
+        agent = NativeAgent(out, deterministic=False, seed=5)
+        got, stats = [agent.step(v) for v in views], agent.stats()
+        agent.close()
+        return got, stats, read_header(out)[1]
+
+    def test_it_walks_guards_and_hits_low(self):
+        rng = np.random.default_rng(3)
+        d, on = self.DELAY, dict(against={self.KANO: [0x103]})
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=d, seed=11)
+            # From range, nothing coming: forward.
+            far = [self.view(rng) for _ in range(100)]
+            plain, stats, keys = self.play(folder, path, 'plain', far)
+            self.assertNotIn('approach', keys['modules'])
+            self.assertFalse([k for k in stats if k.startswith('approach_')])
+            got, stats, keys = self.play(folder, path, 'way', far, **on)
+            self.assertEqual(keys['modules'].split(',')[-1], 'approach:1')
+            self.assertEqual(keys['approach_against'], '20:0x103')
+            self.assertEqual(got, [0x01] * 100)
+            self.assertEqual((stats['approach_begun'], stats['approach_steps'], stats['approach_pressed']), (1, 100, 0))
+            # Another character: its own play.
+            other = [self.view(rng, opp_char=self.KANO + 1) for _ in range(100)]
+            self.assertEqual(self.play(folder, path, 'way', other, **on)[0],
+                             self.play(folder, path, 'plain', other)[0])
+            # The opponent seen in the move named, within range: a guard from the step it
+            # sees it (the delay later), standing or crouching as the file says.
+            sent = [self.view(rng, apart=180) for _ in range(10)] + \
+                   [self.view(rng, apart=180, opp_act=0x103) for _ in range(30)]
+            got, stats, _ = self.play(folder, path, 'way', sent, **on)
+            self.assertEqual(got, [0x01] * (10 + d) + [0x02] * (30 - d))
+            self.assertEqual(stats['approach_guarded'], 30 - d)
+            self.assertEqual(self.play(folder, path, 'low', sent, crouch=1, **on)[0],
+                             [0x01] * (10 + d) + [0x06] * (30 - d))
+            self.assertEqual(self.play(folder, path, 'near', sent, range=170.0, **on)[0], [0x01] * 40)
+            # A shot seen 110 pixels in front: at 9 pixels a step it is 45 nearer by now,
+            # inside the guard's 75; at 6 it is not yet.
+            for speed, guard in ((9, True), (6, False)):
+                coming = [self.shot(self.view(rng), 110, speed) for _ in range(20)]
+                got = self.play(folder, path, 'way', coming, **on)[0]
+                self.assertEqual(got, [0x02 if guard else 0x01] * 20)
+            # ... and its own steps since count: one seen 118 pixels in front at 6 a step is
+            # 88 away by now for an agent that stood, 73 for one that walked 3 a step.
+            walked = [self.shot(self.view(rng, self_x=3 * t / 320), 118, 6) for t in range(20)]
+            self.assertEqual(self.play(folder, path, 'way', walked, **on)[0], [0x01] * d + [0x02] * (20 - d))
+            # A pillar that stands still: guarded within `still` pixels (80), walked up to before.
+            for x, guard in ((70, True), (100, False)):
+                pillar = [self.shot(self.view(rng), x, 0) for _ in range(20)]
+                self.assertEqual(self.play(folder, path, 'way', pillar, **on)[0], [0x02 if guard else 0x01] * 20)
+            self.assertEqual(self.play(folder, path, 'wide', pillar, still=160.0, guard=110.0, **on)[0], [0x02] * 20)
+            # Its reach: down + B three times, then its own play, the next walk `rest` later.
+            # (Its own place is the game's now: its own steps bring it there with no delay.)
+            there = [self.view(rng) for _ in range(20)] + \
+                    [self.view(rng, self_x=240 / 320) for _ in range(30)] + [self.view(rng) for _ in range(10)]
+            got, stats, _ = self.play(folder, path, 'way', there, rest=30, **on)
+            self.assertEqual(got[:26], [0x01] * 20 + [0x24, 0x04] * 3)
+            self.assertEqual(got[56:], [0x01] * 4)
+            self.assertEqual((stats['approach_begun'], stats['approach_pressed']), (2, 1))
+            # A hit on it ends the walk.
+            hit = [self.view(rng) for _ in range(10)] + [self.view(rng, self_hitstun=1) for _ in range(10)]
+            got, stats, _ = self.play(folder, path, 'way', hit, **on)
+            self.assertEqual(got[:10], [0x01] * 10)
+            self.assertEqual((stats['approach_begun'], stats['approach_hit'], stats['approach_steps']), (1, 1, 10))
+            # Its own hit ends it when it sees it, the delay later.
+            hit = [self.view(rng) for _ in range(10)] + [self.view(rng, self_hits=1 / 30) for _ in range(10)]
+            got, stats, _ = self.play(folder, path, 'way', hit, **on)
+            self.assertEqual(got[:10 + d], [0x01] * (10 + d))
+            self.assertEqual(stats['approach_steps'], 10 + d)
+            # A file that names no character is not written.
+            with self.assertRaises(ValueError):
+                export_agent(path, os.path.join(folder, 'none.efzagent'), check=False, approach=dict(far=100.0))
+
+
 class HandOver(unittest.TestCase):
     """EfzVecEnv.set_cpu: a side handed between the game's CPU and the step's actions in
     the middle of a match (an opponent that is the CPU but for its combos:

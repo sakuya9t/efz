@@ -1680,6 +1680,15 @@ void efz_env_agent_react_stats(const EfzAgent* a, int32_t* stats)
     memcpy(stats, v, sizeof(v));
 }
 
+void efz_env_agent_approach_stats(const EfzAgent* a, int32_t* stats)
+{
+    if (!a || !stats)
+        return;
+    const agent::ApproachStats& w = a->player->Ways();
+    int32_t v[5] = {w.begun, w.pressed, w.hit, w.steps, w.guarded};
+    memcpy(stats, v, sizeof(v));
+}
+
 void efz_env_agent_air_stats(const EfzAgent* a, int32_t* stats)
 {
     if (!a || !stats)

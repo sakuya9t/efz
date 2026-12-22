@@ -368,6 +368,40 @@ struct ReactStats {
     int grabs = 0, grabEscapes = 0, grabB = 0;
 };
 
+// Its way in (format's approach:1): against the characters named (approach_against:
+// "character:move,move;character"), the ground between it and an opponent that keeps it
+// out with shots, walked. Its own play against such an opponent stands at range in guard
+// and loses on chip (docs/ikumi.md: the league's Kano, one match won of 156). From `far`
+// pixels or more, free on the ground on a step of its own play (no plan's inputs under
+// way) and the opponent seen in no hit reaction, it walks
+// forward; holds a guard (standing, or crouching with `crouch`) while a shot it sees
+// should be within `guard` pixels of it by now (its place in the late view carried on by
+// its speed, less the agent's own steps since; one standing still counts within `still`
+// pixels) or while the opponent
+// is seen in one of the moves named within `range` pixels: a shot let go in front of it
+// covers most of the way in the frames before it is seen, and the move that sends it is
+// seen from its start. Within `reach` pixels it presses down + B, three presses, and its
+// own play goes on; a hit on it, its own hit seen, a jump, a round's end or `until` steps
+// end the walk too, and the next begins `rest` steps later at the soonest. The opponent,
+// the shots and its own hit are read from what it sees (delay steps late): the three
+// presses are played out whether the first has hit or not. Its own place, and whether it
+// is free to act, are the game's as it is.
+struct Approach {
+    bool on = false;
+    std::vector<char> against;           // per character number
+    std::vector<std::vector<int>> moves; // per character number: the moves that send shots
+    float far = 150, guard = 75, reach = 85, range = 200, still = 80;
+    int until = 400, rest = 60;
+    bool crouch = false;
+    int forward = -1, back = -1, low = -1, down = -1, hit = -1; // the actions it plays
+};
+
+// What its way in did: walks begun, those that came to the press, those it was hit in,
+// and the steps played.
+struct ApproachStats {
+    int begun = 0, pressed = 0, hit = 0, steps = 0, guarded = 0;
+};
+
 // What its risings did: the knockdowns it saw, those the attacker was on, of them the
 // ones guarded through, the steps it held a guard for and of them the standing ones.
 struct RiseStats {
@@ -424,6 +458,7 @@ public:
     Rise rise;          // its own rising guarded by sight; off: none
     Risk risk;          // its raw specials by their accounts; off: none
     React react;        // its reactions; off: none
+    Approach approach;  // its way in against the characters named; off: none
     int format = 0;
     std::string modules; // as "policy:1,routes:1"
     std::string version; // the version it was exported as (empty: none given)
@@ -740,8 +775,16 @@ private:
     int recQuiet_ = 0;        // steps after a round's end in which no fall is followed
     ReactStats reacts_;
 
+    // Its way in (Approach).
+    int ApproachAct(const float* view, int action, bool own);
+    float ShotNear(const float* view) const;
+    bool wayOn_ = false; // a walk is on: its step, the step of its press (0: not yet)
+    int wayAt_ = 0, wayPress_ = 0, wayRest_ = 0;
+    ApproachStats ways_;
+
 public:
     const ReactStats& Reacts() const { return reacts_; }
+    const ApproachStats& Ways() const { return ways_; }
     // The probability the next fall near the opponent is not recovered from, and the
     // account's mean of a way out (0 a recovery, 1 a fall stopped), in HP.
     double RecoverStop() const;

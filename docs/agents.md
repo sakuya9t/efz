@@ -439,6 +439,37 @@ log has a line a fight ("...'s reactions"), and `NativeAgent.stats()` the same c
 (`react_*`). `runs/human-ayu/tape37.py` plays each reaction from the moments of a session's
 records that it answers.
 
+## Its way in
+
+An agent file with the module `approach:1` walks in on the characters it names, where the
+trained play stands at range in guard and loses on chip (`policy.h`'s `Approach`;
+docs/ikumi.md has what it was measured against: Ikumi against the league's Kano).
+
+    export_agent(model, out, parts_from=FILE,
+                 approach=dict(against={kano: [0x103, 0x100]}, range=200.0))
+
+- **Against** (`approach_against`: `character:move,move;character`). The opponent's
+  characters it is on against, each with its moves that send shots. Against any other
+  character the file plays as it does without the module.
+- **The walk.** Free on the ground `approach_far` pixels or more from an opponent seen in no
+  hit reaction, it holds forward. It holds a guard (standing; crouching with
+  `approach_crouch`) while a shot it sees should be within `approach_guard` pixels of it by
+  now (its place in the late view carried on by its speed, less its own steps since), and while the
+  opponent is seen in one of the moves named within `approach_range` pixels: a shot let go
+  in front of it covers most of the way in the frames before it is seen, the move that
+  sends it is seen from its start. Within `approach_reach` pixels it presses down + B three
+  times and its own play goes on. A hit on it, its own hit seen, a jump, a round's end or
+  `approach_until` steps end the walk; the next begins `approach_rest` steps later at the
+  soonest.
+- **What it reads.** The opponent, its shots and the agent's own hit as the agent sees
+  them (`delay` steps late: the three presses are played out whether the first has hit or
+  not); its own place, and whether it is free to act, from the game as it is.
+
+`tests.test_agents.WayIn`: the walk, both guards, the press. The log has a line a fight
+("...'s way in"), and `NativeAgent.stats()` the same counts (`approach_*`).
+`runs/human-ayu/ikumi_file.py` puts it in Ikumi's file against Kano (`--approach` for other
+characters, `--no approach` for none).
+
 ## Over the network
 
 NET PLAY's screen has a row **PLAYED BY**: YOU, or an agent (left and right switch; it is

@@ -30,7 +30,8 @@ const struct {
     const char* name;
     int version;
 } kModules[] = {{"policy", 2}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
-               {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}, {"react", 1}};
+               {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}, {"react", 1},
+               {"approach", 1}};
 
 int Hits(const float* view)
 {
@@ -1023,6 +1024,67 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
         }
         react.on = true;
     }
+    approach = Approach();
+    if (versions.count("approach")) {
+        if (frameSkip != 1 || delay <= 0) {
+            *error = "the agent's way in needs it to decide every frame, with a delay";
+            return false;
+        }
+        Approach& w = approach;
+        for (size_t a = 0; a < table.size(); a++) {
+            switch (table[a]) {
+            case 0x01: w.forward = (int)a; break;
+            case 0x02: w.back = (int)a; break;
+            case 0x06: w.low = (int)a; break;
+            case 0x04: w.down = (int)a; break;
+            case 0x24: w.hit = (int)a; break;
+            }
+        }
+        if (w.forward < 0 || w.back < 0 || w.low < 0 || w.down < 0 || w.hit < 0) {
+            *error = "the agent's way in needs actions that hold forward, back, down-back and "
+                     "down alone, and down with B";
+            return false;
+        }
+        // approach_against: "character:move,move;character"
+        const std::string& list = keys["approach_against"];
+        w.against.assign(kCharacters, 0);
+        w.moves.assign(kCharacters, std::vector<int>());
+        for (size_t i = 0; i < list.size();) {
+            size_t end = list.find(';', i);
+            if (end == std::string::npos)
+                end = list.size();
+            std::string item = list.substr(i, end - i);
+            size_t colon = item.find(':');
+            char* rest = nullptr;
+            long who = strtol(item.c_str(), &rest, 0);
+            if (item.empty() || rest == item.c_str() || who < 0 || who >= kCharacters) {
+                *error = "the agent's approach_against is not a list of character:move,move";
+                return false;
+            }
+            w.against[who] = 1;
+            for (size_t k = colon == std::string::npos ? item.size() : colon + 1; k < item.size();) {
+                size_t comma = item.find(',', k);
+                if (comma == std::string::npos)
+                    comma = item.size();
+                w.moves[who].push_back((int)strtol(item.substr(k, comma - k).c_str(), nullptr, 0));
+                k = comma + 1;
+            }
+            i = end + 1;
+            w.on = true;
+        }
+        if (!w.on) {
+            *error = "the agent's way in names no character (approach_against)";
+            return false;
+        }
+        w.far = std::max(0.0f, ToFloat(keys, "approach_far", 150));
+        w.guard = ToFloat(keys, "approach_guard", 75);
+        w.reach = std::max(0.0f, ToFloat(keys, "approach_reach", 85));
+        w.range = std::max(0.0f, ToFloat(keys, "approach_range", 200));
+        w.still = std::max(0.0f, ToFloat(keys, "approach_still", 80));
+        w.until = std::max(1, ToInt(keys, "approach_until", 400));
+        w.rest = std::max(0, ToInt(keys, "approach_rest", 60));
+        w.crouch = ToInt(keys, "approach_crouch", 0) != 0;
+    }
     return true;
 }
 
@@ -1253,6 +1315,9 @@ void Player::Reset()
         reacted_ = false;
     }
     reacts_ = ReactStats();
+    wayOn_ = false;
+    wayAt_ = wayPress_ = wayRest_ = 0;
+    ways_ = ApproachStats();
 }
 
 namespace {
@@ -1815,6 +1880,99 @@ int Player::ReactAct(int action, bool own)
         }
     }
     return action;
+}
+
+// Pixels to the nearest of the opponent's objects that can still hit, where it should be
+// by now: its place in the late view (observe.cpp's WriteObjects: from the viewer, / 320)
+// carried on by its speed (an object moves 3 pixels a step for each 1 of its vx, which the
+// view has / 20: 60 a step) less the agent's own steps since. kNoShot: none coming.
+const float kNoShot = 1e9f;
+const float kObjectPixels = 320.0f, kObjectSpeed = 60.0f, kShotPassed = 20.0f;
+const int kSelfX = 13, kOppX = 45, kOppHits = 62, kIntro = 2;
+const int kOppObjects = kGlobalFeatures + 2 * kPlayerFeatures + kObjects * kObjectFeatures;
+
+float Player::ShotNear(const float* view) const
+{
+    const Approach& w = policy_->approach;
+    const float* seen = in_.data();
+    float moved = (view[kSelfX] - seen[kSelfX]) * 320.0f;
+    // (an object's speed is along its own facing: from the opponent to the agent)
+    float way = seen[kDx] > 0 ? -1.0f : 1.0f;
+    float best = kNoShot;
+    for (int k = 0; k < kObjects; k++) {
+        const float* o = seen + kOppObjects + k * kObjectFeatures;
+        if (!(o[0] > 0 && o[5] > 0))
+            continue;
+        float rel = o[1] * kObjectPixels + way * policy_->delay * o[3] * kObjectSpeed - moved;
+        bool still = fabsf(o[3]) < 0.01f;
+        if (still && fabsf(rel) > w.still) // (pillars stand where they rise)
+            continue;
+        // (one that has passed the agent by now is no longer coming)
+        float going = way * (o[3] > 0 ? 1.0f : o[3] < 0 ? -1.0f : 0.0f);
+        if (!still && fabsf(rel) > kShotPassed && (rel > 0 ? 1.0f : -1.0f) == going)
+            continue;
+        best = std::min(best, fabsf(rel));
+    }
+    return best;
+}
+
+// The step's action with its way in: the walk's, or `action` (its own play's, a plan's;
+// own: the step is its own play's).
+int Player::ApproachAct(const float* view, int action, bool own)
+{
+    const Approach& w = policy_->approach;
+    const float* seen = in_.data();
+    int who = (int)nearbyintf(seen[kOppCharacter]);
+    if (who < 0 || who >= (int)w.against.size() || !w.against[who])
+        return action;
+    int self = (int)nearbyintf(view[kSelfAct]), opp = (int)nearbyintf(seen[kOppAction]);
+    float d = fabsf(seen[kOppX] - view[kSelfX]) * 320.0f; // to where the opponent was seen
+    bool down = self >= 0x60 && self <= 0x63;
+    // (its own hit as it sees it, delay steps late: the press is not confirmed at once)
+    bool free = view[kSelfHitstun] == 0 && view[kSelfAir] == 0 && seen[kComboHits] == 0 &&
+                view[kOppHits] == 0 && view[kIntro] == 0 && view[kRoundOver] == 0 && !down;
+    if (!wayOn_) {
+        if (wayRest_ > 0)
+            wayRest_--;
+        bool ready = self <= 0x9 || self == 0xe || self == 0xf || self == 0x10 || // free,
+                     (self >= 0x96 && self <= 0x9c) || (self >= 0xa8 && self <= 0xaa); // a guard
+        // (it begins on a step of its own play: not over a plan's inputs or a rising's guard)
+        if (!(wayRest_ == 0 && own && free && ready && d >= w.far && seen[kOppHitstun] == 0 &&
+              !(opp >= 0x60 && opp <= 0x63)))
+            return action;
+        wayOn_ = true;
+        wayAt_ = wayPress_ = 0;
+        ways_.begun++;
+    }
+    wayAt_++;
+    if (!free || wayAt_ > w.until) {
+        ways_.hit += view[kSelfHitstun] > 0;
+        wayOn_ = false;
+        wayRest_ = w.rest;
+        return action;
+    }
+    ways_.steps++;
+    if (wayPress_ > 0) { // the low B, pressed three times
+        if (++wayPress_ > 6) {
+            ways_.pressed++;
+            wayOn_ = false;
+            wayRest_ = w.rest;
+            return action;
+        }
+        return wayPress_ % 2 ? w.hit : w.down;
+    }
+    bool sent = false; // the opponent seen in a move that sends shots
+    for (int m : w.moves[who])
+        sent = sent || m == opp;
+    if (ShotNear(view) <= w.guard || (sent && d <= w.range)) {
+        ways_.guarded++;
+        return w.crouch ? w.low : w.back;
+    }
+    if (d <= w.reach) {
+        wayPress_ = 1;
+        return w.hit;
+    }
+    return w.forward;
 }
 
 // rise.py's Rise.watch, the guard's part: from what it sees (in_), a knockdown noted,
@@ -2643,6 +2801,8 @@ uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
         action = RiskAct(view, action);
     if (policy_->react.on)
         action = ReactAct(action, own);
+    if (policy_->approach.on)
+        action = ApproachAct(view, action, own);
     last_ = action;
     bytes_ = policy_->table[action];
     inputsBefore_ = inputs_;

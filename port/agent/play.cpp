@@ -475,6 +475,17 @@ void LogReacts(const char* who, const Side& s)
             r.highSteps, r.grabs, r.grabEscapes);
 }
 
+// What an agent's way in did, for the log.
+void LogWays(const char* who, const Side& s)
+{
+    if (!s.player || !s.policy || !s.policy->approach.on)
+        return;
+    const agent::ApproachStats& w = s.player->Ways();
+    LogInfo("agent", "%s's way in: %d walks begun, %d came to the press, hit in %d; %d steps, "
+                     "%d of them guarded",
+            who, w.begun, w.pressed, w.hit, w.steps, w.guarded);
+}
+
 // What an agent's raw specials by their accounts did, for the log.
 void LogRisks(const char* who, const Side& s)
 {
@@ -500,6 +511,7 @@ void LogOkizeme(const char* who, const Side& s)
     LogRising(who, s);
     LogRisks(who, s);
     LogReacts(who, s);
+    LogWays(who, s);
     if (!s.player || !s.player->Mixing())
         return;
     LogPressure(who, s);

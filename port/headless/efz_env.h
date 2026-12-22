@@ -434,6 +434,9 @@ EFZ_ENV_API void efz_env_agent_air_stats(const EfzAgent* agent, int32_t* stats);
  * recovered from (x 1000), the account's mean of its recoveries (HP a recovery); the
  * falls stopped that were followed, the account's mean of those (HP a fall). */
 EFZ_ENV_API void efz_env_agent_react_stats(const EfzAgent* agent, int32_t* stats);
+/* Its way in's (the module approach:1), this match (5): walks begun, those that came to
+ * the press, those it was hit in, the steps played and of them the ones guarded. */
+EFZ_ENV_API void efz_env_agent_approach_stats(const EfzAgent* agent, int32_t* stats);
 /* An attached agent's raw specials (12; the module risk:1): presses that would start a
  * move with an account, those stopped, let out, and of the ones let out the moves seen;
  * the same four of its jumps at the opponent (risk_jump), and the jump's account: the

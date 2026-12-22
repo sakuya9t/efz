@@ -75,7 +75,7 @@ MAGIC = b'EFZAGENT'
 FORMAT = 2
 # The modules this exporter writes, each's version (port/agent/policy.h's kModules).
 MODULES = {'policy': 1, 'routes': 1, 'chooser': 1, 'okiplan': 1, 'pressplan': 1,
-           'airthrow': 1, 'rise': 1, 'risk': 1, 'react': 1}
+           'airthrow': 1, 'rise': 1, 'risk': 1, 'react': 1, 'approach': 1}
 # A module's later version, written only for a file that uses what it added (so a file
 # without is one every game that plays the first version still loads): the keys that
 # make it so, version by version. okiplan:2: the riser's guard by sight, the bait's worth;
@@ -345,6 +345,16 @@ def react_high(framedata, characters):
         if moves:
             out[c] = moves
     return out
+
+
+# Its way in (the game's module approach:1, port/agent/policy.h's Approach): against
+# ({character number: [its moves that send shots]}) the characters it walks in on, and the
+# walk's settings: far (pixels: it begins from there or farther), guard (a guard while a
+# shot seen should be within that of it by now), range (... or while the opponent
+# is seen in one of the moves named within that), crouch (1: the guard crouching), reach
+# (down + B from within that), still, until and rest (steps).
+APPROACH_OPTIONS = dict(far=150.0, guard=75.0, reach=85.0, range=200.0, still=80.0,
+                        until=400, rest=60, crouch=0)
 
 
 def load_press(path):
@@ -749,10 +759,11 @@ def _carried(path, keep):
                 'okiplan': ('oki_', 'source.okizeme'),
                 'pressplan': ('press_', 'source.pressure'),
                 'airthrow': ('air_',), 'rise': ('rise_',), 'risk': ('risk_',),
-                'react': ('react_',)}
+                'react': ('react_',), 'approach': ('approach_',)}
     named = {'okiplan': 'oki.', 'pressplan': 'press.'}  # (its tensors' prefix, where it
     #                                                      isn't the part's name)
-    for part in ('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk', 'react'):
+    for part in ('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk', 'react',
+                 'approach'):
         if part not in keep or part not in has:
             continue
         if part == 'chooser' and 'routes' not in modules:
@@ -825,9 +836,9 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
                  margin=CHOOSER_MARGIN, version=None, sources=None, dropped=(), train=True,
                  optimizer=False, parts_from=None,
                  keep=('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk',
-                       'react'),
+                       'react', 'approach'),
                  ending=None, okiplan=None, pressplan=None, airthrow=None, rise=None,
-                 risk=None, confirm=None, react=None):
+                 risk=None, confirm=None, react=None, approach=None):
     """Writes model_path (a model.zip, with its config.json) as an agent file at out_path.
     name: what the game shows (default: the model's folder for avg.zip / model.zip, else
     its file name). character: the one it plays (a name or 0-24; default the first of
@@ -906,7 +917,8 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
     features, feature_tensors, activation, layers, out = _actor(policy)
     from .policy import OPP_ACTION, OPP_CHAR, SELF_ACTION, SELF_CHAR, ACTIONS, CHARACTERS
     for part, given in (('okiplan', okiplan), ('pressplan', pressplan), ('airthrow', airthrow),
-                        ('rise', rise), ('risk', risk), ('react', react)):
+                        ('rise', rise), ('risk', risk), ('react', react),
+                        ('approach', approach)):
         if given is not None and part in carried[0]:
             raise ValueError(f"parts_from: that file's {part}, or a library given for it, not "
                              "both (keep says which of its parts)")
@@ -914,7 +926,8 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
                ['chooser'] * (chooser is not None) + carried[0] +
                ['okiplan'] * (okiplan is not None) + ['pressplan'] * (pressplan is not None) +
                ['airthrow'] * (airthrow is not None) + ['rise'] * (rise is not None) +
-               ['risk'] * (risk is not None) + ['react'] * (react is not None))
+               ['risk'] * (risk is not None) + ['react'] * (react is not None) +
+               ['approach'] * (approach is not None))
     keys = {
         'modules': ','.join(f'{m}:{MODULES[m]}' for m in modules),
         'name': _one_line(name),
@@ -1035,6 +1048,22 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
                                           for c, ms in sorted(high.items()) if ms)
         if not on and not high:
             raise ValueError('react: none of recover, high, grab given')
+    if approach is not None:
+        if keys['frame_skip'] != 1 or keys['delay'] <= 0:
+            raise ValueError('approach: an agent deciding every frame (frame_skip 1), with a delay')
+        approach = dict(approach)
+        against = approach.pop('against', None)
+        unknown = sorted(set(approach) - set(APPROACH_OPTIONS))
+        if unknown:
+            raise ValueError(f"approach: no option {', '.join(unknown)} "
+                             f"({', '.join(APPROACH_OPTIONS)}, against)")
+        if not against:
+            raise ValueError('approach: against, the characters it walks in on')
+        keys['approach_against'] = ';'.join(
+            f"{int(c)}" + (':' + ','.join(f'{int(m):#x}' for m in sorted(ms)) if ms else '')
+            for c, ms in sorted(against.items()))
+        for k, v in dict(APPROACH_OPTIONS, **approach).items():
+            keys[f'approach_{k}'] = type(APPROACH_OPTIONS[k])(v)
     if carried[0]:
         if 'routes' in carried[0] and (keys['frame_skip'] != 1 or keys['delay'] <= 0 or
                                        keys['history'] <= 0):
@@ -1800,6 +1829,11 @@ class NativeAgent:
                             'react_grab_b', 'react_recover_stop', 'react_recover_worth',
                             'react_stops', 'react_stop_worth'),
                            [int(x) for x in v]))
+        if hasattr(self._lib, 'efz_env_agent_approach_stats') and 'approach:' in self.modules:
+            v = (ctypes.c_int32 * 5)()  # its way in (approach:1)
+            self._lib.efz_env_agent_approach_stats(self._h, v)
+            out.update(zip(('approach_begun', 'approach_pressed', 'approach_hit',
+                            'approach_steps', 'approach_guarded'), [int(x) for x in v]))
         return out
 
     def risk_starts(self, env, index, side, action):
