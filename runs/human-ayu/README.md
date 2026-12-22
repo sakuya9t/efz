@@ -16,6 +16,13 @@ mirror and decide every 4 frames, these:
   guards, recoil guards and recoil counters, punishes after an RG, the 623A/623B
   guesses (`evaluate.py`, `Events`), against the same measures of people (`people.py`).
 
+## Training against rules
+
+Add `--vs rules:kano rules-rush:ayu rules-guard:sayuri` to a league, or
+use `evaluate.py --p2 rules --chars ikumi kano` with a P1 checkpoint.
+[The rules opponent](../../docs/rule-cpu.md) covers character probes, reaction
+delay, mixing with model opponents and a short comparison against CPU 4.
+
 ## The data
 
 `dataset.py` plays back every replay of the collection in which Ayu plays

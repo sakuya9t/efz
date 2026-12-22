@@ -69,6 +69,7 @@ from efz_env._native import OBS_DIM as VIEW  # (the numbers of the game's view)
 from efz_env.sb3 import EfzSB3VecEnv, frozen, held, mixture
 
 import evaluate as ev
+import rule_cpu
 
 TABLE = ActionTable()
 
@@ -82,7 +83,10 @@ def parse():
     p.add_argument('--out', default=os.path.join(HERE, 'agent'))
     p.add_argument('--char', default='ayu', help="the learner's character")
     p.add_argument('--vs', nargs='*', default=[],
-                   help='frozen opponents of other runs, MODEL.zip:CHAR (CHAR: ayu if left out)')
+                   help='MODEL.zip:CHAR or rules:CHAR, rules-rush:CHAR, rules-guard:CHAR '
+                        '(default character ayu).')
+    p.add_argument('--rules-delay', type=int, help='reaction delay of rules opponents, '
+                   'from 0 to --delay (default the same as --delay)')
     p.add_argument('--vs-share', type=float, default=0.5,
                    help='share of the matches against agents that the --vs opponents play')
     p.add_argument('--vs-char-share', nargs='*', default=[],
@@ -255,7 +259,7 @@ def parse():
                         "its catch, as it is played with them, so that the policy learns the "
                         "game they leave it. Their steps are kept out of the policy's loss, as "
                         "--assist's (routes here: --module routes:library=...)")
-    p.add_argument('--vs-assist', help="the --vs opponents play with built-in combos, routes from "
+    p.add_argument('--vs-assist', help="the --vs models play with built-in combos, routes from "
                                        "this library (combo_support.FairAssistOpponent): agents "
                                        "trained with --assist, met as they play")
     p.add_argument('--practice-scale', type=float, default=1.0,
@@ -334,6 +338,10 @@ def parse():
         args.old = ''
     args.vs = [tuple(v.rsplit(':', 1)) if ':' in os.path.basename(v) else (v, 'ayu')
                for v in args.vs]
+    if args.rules_delay is None:
+        args.rules_delay = args.delay
+    if not 0 <= args.rules_delay <= args.delay:
+        p.error('--rules-delay must fit the environment observation buffer (0 to --delay)')
     if len(args.vs_damage) not in (0, 1, len(args.vs)) or any(d <= 0 for d in args.vs_damage):
         p.error(f'--vs-damage: one value above 0, or one per --vs opponent ({len(args.vs)})')
     if len(args.vs_damage) == 1:
@@ -542,6 +550,10 @@ def make_env(args, opponents, vs, seed, level, wins=None, pool=None, kept=None):
     opponents = list(opponents) + [o for o, _ in vs]
     # The combo master has a reaction time of its own.
     opponent_delay = np.where(assignment == red, min(args.combo_delay, args.delay), args.delay)
+    for j, (player, _) in enumerate(vs):
+        rules = getattr(player, 'inner', player)
+        if isinstance(rules, rule_cpu.Rules):
+            opponent_delay[assignment == n_mirror + j] = rules.delay
     env = EfzSB3VecEnv(args.data, n, opponent=mixture(opponents, assignment),
                         cpu_envs=cpu_envs, chars=chars, frame_skip=1, history=args.history,
                         delay=args.delay, opponent_delay=opponent_delay if args.delay else None,
@@ -850,16 +862,20 @@ def release(*players):
             pass
 
 
-def their_agent(path):
+def their_agent(path, delay):
     """An evaluation's opponent."""
+    if path in rule_cpu.STYLES:
+        return rule_cpu.Rules(path, delay)
     if native(path):
         import native_agent
         return native_agent.NativePlayers(path)
     return ev.Agent(path)
 
 
-def their_player(path, seed=0, threads=1):
+def their_player(path, seed=0, threads=1, delay=0):
     """A --vs opponent in the training's matches."""
+    if path in rule_cpu.STYLES:
+        return rule_cpu.Rules(path, delay, seed)
     if native(path):
         import native_agent
         return native_agent.NativeOpponent(path, seed=seed, threads=threads)
@@ -992,13 +1008,12 @@ def take_modules(stack):
 
 def _eval_one(job):
     """One pairing of evaluate()'s in a worker process: (key, result)."""
-    key, data, minutes, chars, model_path, opponent, matches, level = job[:8]
+    key, data, minutes, chars, model_path, opponent, matches, level, routes, specs, delay = job
     torch.set_num_threads(1)
     a = _Eval()
     a.data, a.minutes, a.chars = data, minutes, chars
-    them = 'cpu' if opponent == 'cpu' else their_agent(opponent)
+    them = 'cpu' if opponent == 'cpu' else their_agent(opponent, delay)
     me = ev.Agent(model_path)
-    routes, specs = job[8:10]
     if routes:  # --assist: with its built-in combos (the worker's own planner)
         import combo_support
         library, how = routes
@@ -1039,13 +1054,13 @@ def evaluate(args, model_path, level):
         routes = (args.assist, args.assist_score) if args.assist and not args.assist_distill \
             else ()
         pending = pool.map_async(_eval_one, [(k, args.data, args.minutes, c, model_path, o,
-                                              args.eval, lv, routes, tuple(args.module))
+                                              args.eval, lv, routes, tuple(args.module), args.rules_delay)
                                              for k, c, o, lv in jobs])
     else:
         for key, chars, opponent, lv in jobs:
             a.chars = chars
-            them = 'cpu' if opponent == 'cpu' else their_agent(opponent)
-            if args.vs_assist and key.startswith('vs'):  # as it plays: its built-in combos
+            them = 'cpu' if opponent == 'cpu' else their_agent(opponent, args.rules_delay)
+            if args.vs_assist and key.startswith('vs') and opponent not in rule_cpu.STYLES:
                 import combo_support
                 them = combo_support.FairComboAgent(them, VS_ASSIST[int(key[2:])])
             out[key] = ev.play(a, me, them, args.eval, lv)
@@ -1075,7 +1090,7 @@ def evaluate(args, model_path, level):
 
 RED = {}  # the lookahead red team: its planner, opponent and agent
 ASSIST = {}  # --assist: its planner, the learner's own play on the copies, counts
-VS_ASSIST = []  # --vs-assist: each --vs opponent's planner
+VS_ASSIST = {}  # --vs-assist: planner by model opponent's index in --vs
 MODULES = {}  # --module: the modules (the training's and the evaluations'), their stack in this chunk's matches
 
 
@@ -1141,7 +1156,10 @@ def main():
     with open(os.path.join(args.out, 'config.json'), 'w') as f:
         json.dump(dict(frame_skip=1, history=args.history, delay=args.delay, view=VIEW,
                        delay_most=args.delay_most, chars=[args.char, None],
-                       vs=[[os.path.relpath(p, REPO), c] for p, c in given['vs']], vs_share=args.vs_share,
+                       **({'rules_delay': args.rules_delay}
+                          if any(p in rule_cpu.STYLES for p, _ in args.vs) else {}),
+                       vs=[[p if p in rule_cpu.STYLES else os.path.relpath(p, REPO), c]
+                           for p, c in given['vs']], vs_share=args.vs_share,
                        vs_char_share=args.vs_char_share,
                        vs_damage=args.vs_damage, vs_rg=args.vs_rg, vs_reversal=args.vs_reversal,
                        vs_throw=args.vs_throw, vs_bait=args.vs_bait, vs_patient=args.vs_patient,
@@ -1191,14 +1209,15 @@ def main():
         import macros
         import redteam
         library = macros.load_library(args.vs_assist)
-        vs = []
-        for p, c in args.vs:
+    vs = []
+    for j, (p, c) in enumerate(args.vs):
+        if args.vs_assist and p not in rule_cpu.STYLES:
             m = PPO.load(p, device='cpu')
-            VS_ASSIST.append(redteam.Planner(args.data, library, m, score=args.assist_score))
-            vs.append((combo_support.FairAssistOpponent(VS_ASSIST[-1], m), c))
-    else:
-        vs = [(their_player(p, args.seed + 1000 * j, args.vs_native_threads), c)
-              for j, (p, c) in enumerate(args.vs)]
+            VS_ASSIST[j] = redteam.Planner(args.data, library, m, score=args.assist_score)
+            vs.append((combo_support.FairAssistOpponent(VS_ASSIST[j], m), c))
+        else:
+            vs.append((their_player(p, args.seed + 1000 * j, args.vs_native_threads,
+                                    args.rules_delay), c))
     if vs:  # their inputs' advantages (advantages.py), where a profile holds any
         import advantages
         alt = advantages.parse(args.vs_profile2) if args.vs_profile2 else None
@@ -1340,7 +1359,7 @@ def main():
                                          acc=round(dist['acc'] / dist['k'], 3))
         vs_plans = None
         if args.vs_assist:  # the --vs opponents' built-in combos in the chunk's matches
-            vs_plans = [o.assist.take_plans() for o, _ in vs]
+            vs_plans = [o.assist.take_plans() if hasattr(o, 'assist') else {} for o, _ in vs]
         trials = None
         if pool is not None:  # the practice of the chunk, and the pool it drew from
             trials = dict(env.take_trials(), pool=len(pool.starts), kinds=pool.kinds())

@@ -361,12 +361,15 @@ class ModularOpponent:
         from .sb3 import frozen
         self.inner = frozen(model)
         self._modules = modules
+        self.mine = None  # a mixture can assign other reaction delays outside this mask
         self.stack = self.venv = self.env = None
         self.side, self.agent = 1, None
 
     def attach(self, venv):
-        if venv.delay is None or venv.opponent_delay is not None and (
-                venv.opponent_delay != venv.delay.steps).any():
+        delays = venv.opponent_delay
+        if delays is not None and self.mine is not None:
+            delays = delays[self.mine]
+        if venv.delay is None or (delays is not None and (delays != venv.delay.steps).any()):
             raise ValueError('ModularOpponent: player 2 sees the game delay steps late')
         self.venv, self.env = venv, venv.env
         modules = self._modules(venv) if callable(self._modules) else self._modules

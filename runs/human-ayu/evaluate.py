@@ -41,6 +41,7 @@ from efz_env.agent import Agent
 from efz_env.history import input_features
 
 import tactics  # noqa: E402  (runs/human-ayu is on the path)
+import rule_cpu
 
 TABLE = ActionTable()
 # The observation's columns events are read from: self_action, self_hitstun,
@@ -1044,9 +1045,11 @@ def make_agent(path, deterministic=False, delay=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--data', default=os.environ.get('EFZ_DATA') or os.environ.get('EFZ_DIR'))
-    p.add_argument('--p1', required=True)
+    p.add_argument('--p1', required=True,
+                   help='a model, rules, rules-rush or rules-guard (rules default to 11 frames)')
     p.add_argument('--p2', default='cpu',
-                   help="'cpu', a model.zip, or an agent file (.efzagent: played by the game's "
+                   help="'cpu', rules, rules-rush, rules-guard, a model.zip, or an agent "
+                        "file (.efzagent: played by the game's "
                         "own code with its modules, as --p1-native plays P1's: one build "
                         "against another)")
     p.add_argument('--chars', nargs=2, default=('ayu', 'random'),
@@ -1066,8 +1069,8 @@ def main():
     p.add_argument('--p1-delay', type=int,
                    help="P1 sees the game this many steps late, instead of its config's")
     p.add_argument('--p2-delay', type=int,
-                   help="P2 (a model.zip) sees the game this many steps late, instead of its "
-                        "config's: an opponent with the agent's reaction")
+                   help="P2 sees the game this many steps late (default 11 for rules, "
+                        "the model's configuration for a zip)")
     p.add_argument('--json', help='write the results here')
     p.add_argument('--p2-advantage', help="a red team's advantages for P2 (advantages.py), e.g. "
                                           "rg=0.5,reversal=0.8,throw=0.3,damage=2,bait=0.5")
@@ -1142,7 +1145,12 @@ def main():
                    help="--p1 is an agent file, played by the game's own code (port/agent: "
                         "its routes and planned okizeme as the file has them): native_agent.py")
     args = p.parse_args()
-    if args.p1_native:
+    if args.p1 in rule_cpu.STYLES:
+        if args.p1_native or args.p1_combo or args.p1_lookahead or args.p1_assist or args.p1_module:
+            p.error('a rules player uses its own tactics and chains')
+        p1 = rule_cpu.Rules(args.p1, 11 if args.p1_delay is None else args.p1_delay,
+                            seed=args.seed + 10000)
+    elif args.p1_native:
         if args.p1_combo or args.p1_lookahead or args.p1_assist or args.p1_module:
             p.error("--p1-native plays the file's own modules: none of --p1-combo, "
                     "--p1-lookahead, --p1-assist, --p1-module")
@@ -1193,7 +1201,10 @@ def main():
             p1.stack = modules.Stack(p1.modules + more)
         else:
             p1 = modules.ModularAgent(p1, more)
-    if args.p2.endswith('.efzagent'):  # an agent file: the game's own code plays it
+    if args.p2 in rule_cpu.STYLES:
+        p2 = rule_cpu.Rules(args.p2, 11 if args.p2_delay is None else args.p2_delay,
+                            seed=args.seed)
+    elif args.p2.endswith('.efzagent'):  # an agent file: the game's own code plays it
         import native_agent
         p2 = native_agent.NativePlayers(args.p2, args.deterministic,
                                         seed=1 if args.player_seed is None

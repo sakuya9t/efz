@@ -351,7 +351,8 @@ def motions(char):
     path = os.path.join(HERE, 'motions.json')
     stamp = os.path.getmtime(path)
     if _MOTIONS.get('stamp') != stamp:
-        _MOTIONS.update(stamp=stamp, data=json.load(open(path)))
+        with open(path) as f:
+            _MOTIONS.update(stamp=stamp, data=json.load(f))
     return _MOTIONS['data'].get(char, {})
 
 
@@ -396,13 +397,14 @@ def pokes(char):
     game takes there (motions.py --add pokes: both tried in the game). Not probed: the
     crouching normals alone, framedata.json's reach less POKE_SHORT (the move's own box
     reaches 2 to 32 pixels further than it touches), each cancelled into the stronger."""
-    fd = json.load(open(os.path.join(HERE, 'framedata.json'))).get(char, {})
     probed = motions(char).get('pokes')
     if probed:
         moves = {n: (m['reach'], int(m['action'], 16), int(m.get('touch') or MEATY_TOUCH))
                  for n, m in probed.items() if n in PRESS_ORDER}
         chains = {n: [x for x in probed['chains'].get(n, []) if x in moves] for n in moves}
     else:
+        with open(os.path.join(HERE, 'framedata.json')) as f:
+            fd = json.load(f).get(char, {})
         moves = {}
         for n, a in (('2A', 0xcc), ('2B', 0xcd), ('2C', 0xce)):
             m = fd.get(hex(a), {})
@@ -481,7 +483,7 @@ def invincible_moves(char):
     """The character's invincible moves (motions.json), fastest first: (directions,
     button, startup, needs) with needs 'bar' (a super: a level of power), 'rf' (a
     C-button special: half the RF gauge, or blue) or None."""
-    data = json.load(open(os.path.join(HERE, 'motions.json'))).get(char, {})
+    data = motions(char)
     out = []
     for m in data.get('invincible', []):
         # Only those that come out of a recoil guard and win against pressure (motions.py)
