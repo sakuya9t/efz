@@ -30,11 +30,13 @@ everyone, the habits from them.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
 import sys
 import time
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -89,6 +91,17 @@ def returns(reward, gamma):
     return out
 
 
+def identity(path):
+    """A file as it is now (None: none given): its size and its contents' hash."""
+    if not path:
+        return None
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return [os.path.getsize(path), h.hexdigest()]
+
+
 def load(args):
     rows = [r for r in csv.DictReader(open(os.path.join(args.dataset, 'matches.csv'),
                                            encoding='utf-8')) if r['in_sync'] == '1']
@@ -104,8 +117,16 @@ def load(args):
     rng = np.random.default_rng(0)
     parts = {'train': [], 'val': []}
     people = Events(args.char)  # how people played, in the held-out matches
+    # What was read, for the kept epochs' check (main): the sides in their order and their
+    # files' own checksums (an .npz is a zip: one a member), so a dataset extracted again
+    # in place is another one even where its inputs and its sizes are the same.
+    read = hashlib.sha256()
     for r in rows:
-        with np.load(os.path.join(args.dataset, f"{r['id']}-{r['side']}.npz")) as z:
+        path = os.path.join(args.dataset, f"{r['id']}-{r['side']}.npz")
+        with zipfile.ZipFile(path) as z:
+            read.update(repr((r['id'], r['side'], sorted((i.filename, i.CRC, i.file_size)
+                                                         for i in z.infolist()))).encode())
+        with np.load(path) as z:
             obs, inp, rew = z['obs'], z['input'], z['reward']
         hist = history_features(inp, args.history).astype(np.float16)
         seen = delayed(obs, args.delay) if args.delay else obs
@@ -136,7 +157,7 @@ def load(args):
                 arrays[k][at:at + len(it[1])] = it[k]
             at += len(it[1])
         out[split] = arrays
-    return out, len(rows), people.report()
+    return out, len(rows), people.report(), read.hexdigest()
 
 
 def evaluate(policy, data, batch=16384):
@@ -167,7 +188,7 @@ def main():
     args = parse()
     th.set_num_threads(args.torch_threads)
     t0 = time.time()
-    data, matches, people = load(args)
+    data, matches, people, read = load(args)
     print('people (held out):', json.dumps(people), flush=True)
     xt, yt, gt, wt = data['train']
     print(f"{matches} matches: {len(yt):,} training steps, {len(data['val'][1]):,} held out "
@@ -194,11 +215,20 @@ def main():
     rng = np.random.default_rng(2)
     # Kept after every epoch (on a shared machine a run of an hour is not always let
     # finish): the same command again goes on from the last epoch that ended.
+    # (only the run it was: the same options and the same steps; else from the start)
+    os.makedirs(args.out, exist_ok=True)
     partial = os.path.join(args.out, f'{args.name}.partial.pt')
+    same = dict(args={k: v for k, v in vars(args).items()
+                      if k not in ('data', 'out', 'name', 'torch_threads')},
+                rows=len(yt), columns=int(xt.shape[1]), held_out=len(data['val'][1]),
+                read=read, init=identity(args.init))
     done = 0
     if os.path.exists(partial):
         saved = th.load(partial, map_location='cpu', weights_only=False)
-        if saved['rows'] == len(yt) and saved['epochs'] == args.epochs:
+        if saved.get('same') != same:
+            print(f'{partial}: another run\'s (its options or its steps differ), '
+                  'starting again', flush=True)
+        else:
             policy.load_state_dict(saved['policy'])
             opt.load_state_dict(saved['opt'])
             sched.load_state_dict(saved['sched'])
@@ -241,19 +271,19 @@ def main():
             best_state = {k: v.detach().clone() for k, v in policy.state_dict().items()}
         th.save(dict(policy=policy.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(),
                      history=history, best=best, best_state=best_state, done=epoch + 1,
-                     rows=len(yt), epochs=args.epochs), partial + '.tmp')
+                     same=same), partial + '.tmp')
         os.replace(partial + '.tmp', partial)
     policy.load_state_dict(best_state)
     print(f'kept the epoch with held-out nll {best:.4f}', flush=True)
 
-    # As an SB3 model, for what loads one.
+    # As an SB3 model, for what loads one: of the dataset's width (one extracted before
+    # the characters' gauges were in the view is 168 a view, and so is its model).
     from stable_baselines3 import PPO
-    from efz_env.sb3 import EfzSB3VecEnv
-    venv = EfzSB3VecEnv(args.data, 1, frame_skip=1, history=args.history, chars=(args.char, None))
-    model = PPO(EfzPolicy, venv, policy_kwargs=kwargs, device='cpu', verbose=0)
+    from efz_env.export import _Spaces
+    model = PPO(EfzPolicy, _Spaces(int(xt.shape[1]), len(TABLE)), policy_kwargs=kwargs,
+                device='cpu', verbose=0)
     model.policy.load_state_dict(policy.state_dict())
     model.save(os.path.join(args.out, f'{args.name}.zip'))
-    venv.close()
     with open(os.path.join(args.out, f'{args.name}.json'), 'w') as f:
         json.dump(dict(args=vars(args), matches=matches, people=people, train_steps=int(len(yt)),
                        val_steps=int(len(data['val'][1])), epochs=history), f, indent=1)

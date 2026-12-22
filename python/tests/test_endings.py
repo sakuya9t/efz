@@ -627,6 +627,66 @@ class Corner(unittest.TestCase):
         x[:, 1] = 0.2                                 # midscreen all along: none
         self.assertEqual(evaluate.corner(c, x), [])
 
+    def test_the_players_own_ways_in_from_range(self):
+        """ways_in(): from far to near with the opponent holding its ground, what became of
+        it and how it was made; the opponent coming, a round's end between and an arrival in
+        a hit do not count."""
+        import evaluate
+        import tactics
+        T = 700
+        c = np.zeros((T, len(tactics.OBS)), np.float32)
+        c[:, 14], c[:, 15] = 1.0, 1.0
+        x = np.zeros((T, 2), np.float32)
+        x[:, 1] = 0.5
+
+        def walk(a, b, start, end, who=0):  # one side goes from `start` to `end` over steps a..b
+            x[a:b, who] = np.linspace(start, end, b - a)
+            x[b:, who] = end
+
+        walk(0, 100, -0.4, 0.3)                       # the player walks in, the opponent stands:
+        c[110:120, 5] = 1.0                           # and hits it (1)
+        walk(150, 160, 0.3, -0.4)                     # away again,
+        walk(200, 300, -0.4, 0.3)                     # in again: guarded (2)
+        c[310:320, 1] = 0x97
+        walk(350, 360, 0.3, -0.4)
+        walk(400, 440, -0.4, 0.3)                     # in through the air and hit there (3)
+        c[430:445, 6] = 1.0
+        c[450:460, 4] = 1.0
+        walk(480, 490, 0.3, -0.4)
+        walk(500, 560, 0.5, -0.2, who=1)              # then the opponent comes to it
+        walk(600, 610, -0.2, 0.5, who=1)
+        walk(620, 660, -0.4, 0.3)                     # and a last way in: nothing (4)
+        c[:, 18] = (x[:, 1] - x[:, 0]) * 320 / 640    # (0.9 apart is 288 px, 0.2 is 64)
+        n = dict(zip(evaluate.WAYS, evaluate.ways_in(c, x)))
+        self.assertEqual((n['own'], n['by air'], n['brought']), (4, 1, 1))
+        self.assertEqual((n['hit'], n['guarded'], n['hit back'], n['nothing']), (1, 1, 1, 1))
+        # How each was made: the first run, the second behind the player's object while the
+        # opponent (a Kano) charges, the last through the opponent's object into its move.
+        c[:, 11] = tactics.names().index('kano')
+        c[30:60, 0] = tactics.DASH
+        c[250:260, 19] = 1.0
+        c[245:255, 1] = tactics.CHARGE['kano'][0]
+        c[640:645, 27] = 1.0
+        c[650:670, 1] = tactics.FIRST_OWN + 5
+        how = evaluate.ways_in(c, x)[len(evaluate.WAYS):].reshape(-1, 2).astype(int).tolist()
+        self.assertEqual(dict(zip(evaluate.HOWS, how)), {
+            'by air': [1, 0], 'ran': [1, 1], 'behind an object': [1, 0],
+            'through its object': [1, 0], 'it in a move': [1, 0], 'it charging': [1, 0]})
+        c[50:60, 16] = 1.0                            # a round ends on the first way: not one
+        n = dict(zip(evaluate.WAYS, evaluate.ways_in(c, x)))
+        self.assertEqual((n['own'], n['hit']), (3, 0))
+        c[50:60, 16] = 0.0
+        c[60:100, 4] = 1.0                            # the player arrives in a hit: brought
+        n = dict(zip(evaluate.WAYS, evaluate.ways_in(c, x)))
+        self.assertEqual((n['own'], n['brought']), (3, 2))
+        e = evaluate.Events('ayu')
+        e.n['ways'] = evaluate.ways_in(c, x)
+        e.n['frames'] = 3840
+        got = e.report()['ways_in']
+        self.assertEqual((got['n'], got['brought_n'], got['per_min']), (3, 2, 3.0))
+        self.assertEqual(got['how']['behind an object'], dict(n=1, hit_n=0))
+        self.assertEqual(got['how']['ran'], dict(n=0, hit_n=0))
+
     def test_what_a_stay_is_made_of(self):
         """corner_hold(): the opponent's guard and hit steps, where the player stands, the
         player's moves, and the opponent's jumps there with what became of them."""
