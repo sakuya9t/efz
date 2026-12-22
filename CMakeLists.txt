@@ -294,7 +294,8 @@ if(EFZ_HEADLESS)
   # tools/cpu_matrix.py. Keep the rules in a small, separately archivable
   # library so two revisions can play in the very same headless game.
   add_library(efz-cpu-rules SHARED port/agent/neutral.cpp port/headless/cpu_version.cpp)
-  target_include_directories(efz-cpu-rules PRIVATE port)
+  target_include_directories(efz-cpu-rules PRIVATE port src)
+  target_compile_definitions(efz-cpu-rules PRIVATE EFZ_NATIVE)
   add_library(efz-cpu-matrix SHARED port/headless/cpu_matrix.cpp port/agent/exchange.cpp
               $<TARGET_OBJECTS:efz_headless>)
   efz_game_target(efz-cpu-matrix)
@@ -329,7 +330,8 @@ enable_testing()
 
 # Offline CPU decisions without SDL or game assets.
 add_executable(efz-neutral-test tests/neutral_test.cpp port/agent/neutral.cpp)
-target_include_directories(efz-neutral-test PRIVATE port)
+target_include_directories(efz-neutral-test PRIVATE port src)
+target_compile_definitions(efz-neutral-test PRIVATE EFZ_NATIVE)
 add_test(NAME neutral COMMAND efz-neutral-test)
 
 # The floating point emulation must give the same bits everywhere (tests/x87_test.cpp).

@@ -17,7 +17,13 @@ struct CpuVersion {
     void* (*create)(int character, int opponent, int level, uint32_t seed);
     void (*destroy)(void*);
     void (*reset)(void*);
-    uint8_t (*step)(void*, const efz::agent::Exchange*);
+    uint8_t (*step)(void*, const efz::agent::Exchange*); // null in v2
+};
+
+// Preserve the v1 prefix for archived modules. The v2 entry point returns
+// both the pad byte and a command without changing the match entry layout.
+struct CpuVersionV2 : CpuVersion {
+    uint8_t (*decide)(void*, const efz::agent::Exchange*, uint8_t* command);
 };
 
 #endif

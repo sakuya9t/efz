@@ -49,7 +49,7 @@ struct Driver {
     std::unique_ptr<agent::Planner> planner;
     std::unique_ptr<agent::Player> player;
     bool handed = false, seen = false;
-    uint8_t input = 0, played = 0;
+    uint8_t input = 0, played = 0, command = 0;
     float view[agent::kObsDim];
     int facing = 1, last = -1;
 
@@ -64,9 +64,13 @@ struct Driver {
     {
         rules = e.rules;
         if (rules) {
-            // The first v1 snapshots end just before the Kaori observations.
-            if (rules->exchangeSize != sizeof(agent::Exchange) &&
-                rules->exchangeSize != offsetof(agent::Exchange, stepClear))
+            // The two v1 layouts end before the Kaori observations or
+            // before the v2 cancellation flag, respectively.
+            bool compatible = rules->step
+                ? rules->exchangeSize == offsetof(agent::Exchange, stepClear) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, cancellable)
+                : rules->exchangeSize == sizeof(agent::Exchange);
+            if (!compatible)
                 throw std::runtime_error("incompatible CPU version (Exchange layout)");
             brain = rules->create(e.character, other, e.level, seed);
         }
@@ -98,10 +102,12 @@ struct Driver {
         last = p->pattern;
         bool neutral = live && !hit && rules;
         p->m_cpu = trained || neutral || (hit && player) ? 0 : 1;
-        input = 0;
+        input = command = 0;
         if (neutral) {
             auto e = agent::SeeExchange(p, q);
-            input = Screen(rules->step(brain, &e), q->x > p->x ? 1 : -1);
+            uint8_t bits = rules->step ? rules->step(brain, &e)
+                : static_cast<const CpuVersionV2*>(rules)->decide(brain, &e, &command);
+            input = Screen(bits, q->x > p->x ? 1 : -1);
         } else if (brain) {
             rules->reset(brain);
         }
@@ -122,6 +128,23 @@ struct Driver {
         return input;
     }
 };
+
+// Only the live simulation sees direct commands. Planner rollouts run
+// before this scope and use their own controls. One worker owns the game.
+struct LiveCommands {
+    static thread_local const Driver* sides;
+
+    explicit LiveCommands(const Driver* drivers) { sides = drivers; }
+    ~LiveCommands() { sides = nullptr; }
+
+    static void Apply(CScene3* fight)
+    {
+        if (sides)
+            for (int i = 0; i < 2; ++i)
+                agent::ApplyCpuCommand(fight->m_players[i], sides[i].command);
+    }
+};
+thread_local const Driver* LiveCommands::sides = nullptr;
 
 struct Matrix {
     std::unique_ptr<EfzEnv, decltype(&efz_env_destroy)> env{nullptr, efz_env_destroy};
@@ -198,6 +221,7 @@ struct Matrix {
                     agent::WriteView(side[i].view, fight, Game(), i, 0, 0);
             BindArena(nullptr);
             uint8_t controls[] = {side[0].Choose(live, previous[0]), side[1].Choose(live, previous[1])};
+            LiveCommands commands(side);
             if (efz_env_step(env.get(), controls))
                 throw std::runtime_error(efz_env_error(env.get()));
             for (int i = 0; i < 2; ++i) {
@@ -225,6 +249,7 @@ struct Matrix {
 
 EFZ_MATRIX_EXPORT Matrix* efz_cpu_create(const char* data, int rounds, int limit, char* error, size_t n)
 {
+    g_traceHooks.inputsRead = LiveCommands::Apply;
     EfzEnvConfig cfg;
     efz_env_default_config(&cfg);
     cfg.autoreset = EFZ_AUTORESET_DISABLED;

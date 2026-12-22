@@ -518,7 +518,11 @@ efz --cpu-rules on --cpu-combos on
 ```
 
 The switches are independent. With CPU RULES on, each offline CPU uses
-ordinary controller inputs for spacing, defence, wake-up and the opening hit.
+controller inputs for movement, defence, throws and normals. For specials
+and supers it submits the character's command ID after both pads have been
+read. Each character's `StartCommand` checks resources, state and cancels.
+The rules also discard unintended special commands from the pad history,
+so a forward step followed by 236 cannot turn a planned shot into 623.
 On hit, [CPU COMBO](#the-cpus-combos) takes over if enabled and a usable file
 is available. Otherwise the game's CPU handles that hit reaction. Rules resume
 at knockdown or the end of hitstun. The rules need no agent files, Python
@@ -548,15 +552,16 @@ combo planner has its own randomness and time budget.
   allow time for both forward taps and the four-frame startup. During
   the follow-up window she can stay low through an incoming hit, then
   use 66A up close or 66B for extra reach.
-- Reversals use character-specific commands, costs and input timing from
-  EFZ's command handlers and the RG and wake-up tests in
+- Reversals can be armed during RG freeze or wake-up. The command stays
+  pending through the first free frame, and clears on interruption or
+  handoff. Timing and costs come from EFZ's command handlers and the tests in
   [motions.py](../runs/human-ayu/motions.py). For example, Mishio can use
   623A without meter, Ayu's 623C needs RF, and Kano's 236D needs RF and a
   charge gauge below 10000. Minagi falls back to defence and normals.
 
 For diagnostics, the fight log reports rule-controlled frames, RG successes
 and attempts at dashes, anti-airs, punishes and reversals. The fight recorder
-stores controller inputs and changes of CPU ownership for playback. The
+stores controller inputs, direct command overrides and CPU ownership for playback. The
 `neutral` CTest exercises the decisions without a game installation.
 
 ## The CPU's combos

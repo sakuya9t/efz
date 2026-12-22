@@ -1,9 +1,8 @@
 // The fight recorder: the records, the checks and the replay. See record.h and
 // docs/logging.md.
 //
-// It reads the game's state in the harness's tick hooks (src/trace.cpp) and changes
-// nothing in it, except when replaying: then it loads the recorded state at the first
-// tick and supplies the controls.
+// The harness's tick hooks (src/trace.cpp) also forward direct CPU commands
+// after the pads are read. Playback restores both from the record.
 #include <SDL3/SDL.h>
 #include <cmath>
 #include <memory>
@@ -19,6 +18,7 @@
 #include "log.h"
 #include "record.h"
 #include "agents.h"
+#include "agent/neutral.h"
 #include "mp4.h"
 #include "options.h"
 
@@ -180,6 +180,7 @@ struct Recorder {
     char path[1100] = "";
     uint32_t rng = 0; // rand()'s state at the tick's start
     unsigned char in[2] = {0, 0};
+    uint8_t cmd[2] = {};
     int prevIntro = 0, prevOver = 0, prevWon[2] = {0, 0};
     bool matchEnd = false;
     int winner = -1;
@@ -253,6 +254,7 @@ struct ReplayTick {
     long f;
     uint32_t rng;
     unsigned char in[2];
+    uint8_t cmd[2] = {};
     bool hashed;
     uint32_t h[TRACE_BLOCKS];
     bool hasP;
@@ -748,6 +750,10 @@ bool LoadRecord(const char* path)
                 const Json* in = j.Get("in");
                 t.in[0] = in ? (unsigned char)in->At(0) : 0;
                 t.in[1] = in ? (unsigned char)in->At(1) : 0;
+                if (const Json* cmd = j.Get("cmd")) {
+                    t.cmd[0] = (uint8_t)cmd->At(0);
+                    t.cmd[1] = (uint8_t)cmd->At(1);
+                }
                 t.hashed = ParseHashes(j.String("h"), t.h);
                 const Json* p = j.Get("p");
                 t.hasP = p && p->items.size() == 2;
@@ -1446,6 +1452,8 @@ void WriteTick(CScene3* scene, const uint32_t* hashes)
                  p->m_freezeTime, p->m_command, p->m_roundsWon, objects);
     }
     l.Add("]");
+    if (g.cmd[0] || g.cmd[1])
+        l.Printf(",\"cmd\":[%u,%u]", g.cmd[0], g.cmd[1]);
     if (hashes) {
         l.Add(",\"h\":\"");
         l.Hashes(hashes);
@@ -1539,8 +1547,17 @@ void OnTickStart(CScene3* scene)
 
 void OnInputsRead(CScene3* scene)
 {
-    g.in[0] = EffectiveInput(scene->m_players[0]);
-    g.in[1] = EffectiveInput(scene->m_players[1]);
+    for (int i = 0; i < 2; ++i) {
+        CPlayer* p = scene->m_players[i];
+        g.in[i] = EffectiveInput(p);
+        if (r.active) {
+            g.cmd[i] = g.tick < (long)r.ticks.size() ? r.ticks[g.tick].cmd[i] : 0;
+            if (g.cmd[i])
+                p->m_command = g.cmd[i];
+        } else {
+            g.cmd[i] = agent::ApplyCpuCommand(p, CpuCommand(i));
+        }
+    }
 }
 
 void OnTick(CScene3* scene, const unsigned* traceHashes)

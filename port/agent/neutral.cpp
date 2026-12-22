@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include "agent/neutral.h"
 #include "agent/observe.h"
+#include "efz.h"
 
 namespace efz::agent {
 namespace {
@@ -13,9 +14,9 @@ enum DashType { Run, Rise, Hop, StepDash };
 enum Cost { Free, RF, Bar, TwoBars, ThreeBars };
 
 struct Reversal {
-    const char* command;
+    uint8_t command;
     Cost cost;
-    int wake, rg; // first reliable motion start from 0x60 / grounded RG
+    int wake; // frame to arm a reversal during 0x60
 };
 
 struct Poke {
@@ -25,7 +26,7 @@ struct Poke {
 struct Style {
     DashType dash;
     int antiAir;
-    const char* shot;
+    uint8_t shot;
     Reversal first, second;
     Poke pokes[7]; // 5A, 2A, close 5B, 2B, 2C, far 5B, 5C
     int farAt;
@@ -37,55 +38,55 @@ struct Style {
 // the wake-up tests. Costs checked separately against each StartCommand.
 // Missing entries mean skip this option, including on resource depletion.
 constexpr Style styles[] = {
-    {Run, Down | B, nullptr, {"623A", Free, 15, 14}, {}, // nanase
+    {Run, Down | B, 0, {kCmd623A, Free, 15}, {}, // nanase
      {{5, 86}, {7, 105}, {8, 63}, {14, 107}, {20, 147}, {13, 116}, {26, 160}}, 70},
-    {Rise, Down | B, nullptr, {"623C", RF, 20, 14}, {"641236A", Bar, 20, 11}, // ayu
+    {Rise, Down | B, 0, {kCmd623C, RF, 20}, {CAyu::kCmd641236A, Bar, 20}, // ayu
      {{4, 56}, {4, 42}, {5, 68}, {}, {14, 95}, {7, 100}, {7, 83}}, 70},
-    {Hop, C, "236B", {"412C", RF, 22, 14}, {"236236A", Bar, 21, 11}, // mai
+    {Hop, C, kCmd236B, {CMai::kCmd412C, RF, 22}, {CMai::kCmd236236A, Bar, 21}, // mai
      {{4, 51}, {5, 56}, {5, 56}, {10, 108}, {13, 156}, {10, 88}, {12, 108}}, 70},
-    {Run, C, "214A", {"623C", RF, 15, 14}, {"641236B", TwoBars, 15, 11}, // makoto
+    {Run, C, kCmd214A, {kCmd623C, RF, 15}, {CMakoto::kCmd641236B, TwoBars, 15}, // makoto
      {{5, 44}, {4, 42}, {5, 57}, {6, 65}, {30, 147}, {10, 103}, {21, 160}}, 70},
-    {Run, C, "236B", {"623C", RF, 16, 14}, {}, // akane
+    {Run, C, kCmd236B, {kCmd623C, RF, 16}, {}, // akane
      {{4, 40}, {5, 57}, {7, 69}, {16, 105}, {10, 118}, {7, 95}, {10, 118}}, 70},
-    {Rise, C, nullptr, {"623C", RF, 38, 14}, {}, // mayu
+    {Rise, C, 0, {kCmd623C, RF, 38}, {}, // mayu
      {{4, 49}, {4, 46}, {29, 92}, {20, 97}, {21, 133}, {14, 82}, {11, 98}}, 70},
-    {Run, C, "236A", {"623C", RF, 12, 14}, {"236236B", TwoBars, 11, 11}, // nagamori
+    {Run, C, kCmd236A, {kCmd623C, RF, 12}, {CNagamori::kCmd236236B, TwoBars, 11}, // nagamori
      {{4, 49}, {4, 40}, {7, 60}, {8, 60}, {7, 75}, {10, 124}, {10, 91}}, 70},
-    {Run, C, "236A", {"214C", RF, 19, 14}, {}, // misaki
+    {Run, C, kCmd236A, {kCmd214C, RF, 19}, {}, // misaki
      {{6, 49}, {5, 61}, {7, 51}, {7, 75}, {23, 160}, {11, 107}, {12, 66}}, 70},
-    {Run, C, "214A", {"623C", RF, 19, 14}, {"641236A", Bar, 19, 11}, // shiori
+    {Run, C, kCmd214A, {kCmd623C, RF, 19}, {CShiori::kCmd641236A, Bar, 19}, // shiori
      {{6, 65}, {4, 46}, {5, 63}, {5, 52}, {11, 78}, {9, 95}, {12, 82}}, 70},
-    {Rise, Down | C, "236B", {"623C", RF, 19, 14}, {"21436B", TwoBars, 18, 12}, // sayuri
+    {Rise, Down | C, kCmd236B, {kCmd623C, RF, 19}, {CSayuri::kCmd21436B, TwoBars, 18}, // sayuri
      {{4, 63}, {4, 55}, {6, 65}, {7, 101}, {9, 63}, {8, 86}, {16, 126}}, 70},
-    {Rise, B, "236B", {"623C", RF, 16, 14}, {}, // nayuki
+    {Rise, B, kCmd236B, {kCmd623C, RF, 16}, {}, // nayuki
      {{5, 53}, {4, 59}, {9, 78}, {10, 86}, {15, 64}, {34, 154}, {16, 160}}, 80},
-    {Run, Down | B, nullptr, {"623C", RF, 25, 14}, {"214214A", Bar, 24, 11}, // mio
+    {Run, Down | B, 0, {kCmd623C, RF, 25}, {CMio::kCmd214214A, Bar, 24}, // mio
      {{6, 71}, {4, 55}, {5, 57}, {7, 82}, {22, 90}, {7, 86}, {14, 108}}, 70},
-    {Run, Down | C, nullptr, {"623C", RF, 15, 14}, {"236236B", TwoBars, 14, 11}, // exnanase
+    {Run, Down | C, 0, {kCmd623C, RF, 15}, {CEXNanase::kCmd236236B, TwoBars, 14}, // exnanase
      {{4, 62}, {4, 65}, {6, 46}, {9, 108}, {10, 81}, {6, 82}, {16, 98}}, 50},
-    {StepDash, Down | B, nullptr, {"623C", RF, 19, 14}, {"236236A", Bar, 18, 11}, // kaori
+    {StepDash, Down | B, 0, {kCmd623C, RF, 19}, {CKaori::kCmd236236A, Bar, 18}, // kaori
      {{4, 51}, {4, 54}, {6, 47}, {7, 54}, {10, 77}, {7, 81}, {10, 97}}, 50},
-    {Run, C, "214B", {"4123641236C", ThreeBars, 19, 7}, {}, // ikumi
+    {Run, C, kCmd214B, {CIkumi::kCmd4123641236C, ThreeBars, 19}, {}, // ikumi
      {{4, 37}, {4, 56}, {6, 54}, {7, 92}, {25, 148}, {9, 83}, {16, 107}}, 70},
-    {Run, C, nullptr, {"623A", Free, 20, 14}, {}, // mishio
+    {Run, C, 0, {kCmd623A, Free, 20}, {}, // mishio
      {{6, 91}, {4, 49}, {7, 89}, {12, 91}, {12, 111}, {7, 136}, {9, 76}}, 90},
-    {Rise, B, "236A", {"623B", Free, 25, 14}, {}, // akiko
+    {Rise, B, kCmd236A, {kCmd623B, Free, 25}, {}, // akiko
      {{4, 49}, {4, 59}, {6, 66}, {8, 71}, {12, 85}, {9, 83}, {19, 66}}, 70},
-    {Run, C, nullptr, {"623C", RF, 26, 14}, {"236236B", TwoBars, 25, 11}, // nayukib
+    {Run, C, 0, {kCmd623C, RF, 26}, {CNayukiB::kCmd236236B, TwoBars, 25}, // nayukib
      {{7, 65}, {5, 55}, {36, 114}, {6, 78}, {26, 144}, {18, 99}, {8, 94}}, 70},
-    {Run, Down | C, "4136A", {"623C", RF, 15, 14}, {"623B", Free, 15, 14}, // mizukab
+    {Run, Down | C, CMizukaB::kCmd41236A, {kCmd623C, RF, 15}, {kCmd623B, Free, 15}, // mizukab
      {{5, 56}, {4, 59}, {7, 59}, {7, 102}, {32, 150}, {8, 102}, {10, 90}}, 70},
-    {Rise, C, "214B", {"623A", Free, 43, 14}, {}, // kanna
+    {Rise, C, kCmd214B, {kCmd623A, Free, 43}, {}, // kanna
      {{4, 68}, {4, 68}, {8, 109}, {9, 131}, {}, {11, 119}, {15, 148}}, 110},
-    {Run, C, "214B", {"236D", RF, 27, 14}, {}, // kano
+    {Run, C, kCmd214B, {kCmd236D, RF, 27}, {}, // kano
      {{6, 53}, {5, 80}, {7, 70}, {8, 95}, {8, 60}, {9, 124}, {15, 115}}, 70},
-    {Run, C, nullptr, {}, {}, // minagi
+    {Run, C, 0, {}, {}, // minagi
      {{5, 59}, {5, 57}, {6, 48}, {6, 46}, {8, 86}, {9, 124}, {10, 102}}, 50},
-    {Rise, B, "236B", {"623C", RF, 16, 14}, {}, // nayuki2
+    {Rise, B, kCmd236B, {kCmd623C, RF, 16}, {}, // nayuki2
      {{5, 53}, {4, 59}, {9, 78}, {10, 86}, {15, 64}, {34, 154}, {16, 160}}, 80},
-    {Rise, C, "421A", {"623C", RF, 18, 14}, {}, // misuzu
+    {Rise, C, CMisuzu::kCmd421A, {kCmd623C, RF, 18}, {}, // misuzu
      {{4, 64}, {4, 51}, {8, 51}, {8, 73}, {10, 95}, {9, 126}, {12, 131}}, 70},
-    {Run, B, "4136A", {"623A", Free, 15, 14}, {}, // mizuka
+    {Run, B, CMizuka::kCmd41236A, {kCmd623A, Free, 15}, {}, // mizuka
      {{5, 71}, {4, 75}, {7, 64}, {8, 126}, {22, 160}, {9, 126}, {12, 90}}, 70},
 };
 
@@ -164,7 +165,7 @@ void Neutral::Reset()
     last = previousFoe = -1;
     think = hold = dash = slip = guardPlan = shotWait = 0;
     reverse = punish = false;
-    motion = nullptr;
+    command = buffered = 0;
     lastGuard = Back | Down;
 }
 
@@ -194,17 +195,6 @@ int Neutral::Dash(const Exchange& e, int direction, int frames)
     taps = e.heldHorizontal ? 2 : 1;
     think = 0;
     return e.heldHorizontal ? 0 : direction;
-}
-
-int Neutral::Motion()
-{
-    constexpr int dirs[] = {0, 6, 4, 5, 2, 0, 1, 10, 8, 9};
-    int bits = dirs[*motion++ - '0'];
-    if (*motion >= 'A') {
-        bits |= A << (*motion - 'A');
-        motion = nullptr;
-    }
-    return bits;
 }
 
 int Neutral::Guard(const Exchange& e)
@@ -350,11 +340,11 @@ int Neutral::Ground(const Exchange& e)
             return Dash(e, Back, 2);
         return Hold(Back, next + 2);
     }
-    if (!e.cover && d > 148 && s.shot && e.shotReady && e.seal < 2 && !shotWait &&
-        e.closing < 4 && Chance(advance ? 18 : 46)) {
+    if (!e.cover && d > 148 && s.shot && e.shotReady && e.cancellable && e.seal < 2 &&
+        !shotWait && e.closing < 4 && Chance(advance ? 18 : 46)) {
         shotWait = 84;
-        motion = s.shot;
-        return Motion();
+        command = s.shot;
+        return 0;
     }
     if (d > reach + 28 && canDash && Chance(advance ? 80 : 52)) {
         if (s.dash == Run)
@@ -383,24 +373,34 @@ int Neutral::Decide(const Exchange& e)
     bool recoil = RG(e.self);
     bool hit = e.self >= 0x32 && e.self <= 0x95;
     if (hit && !rising) {
-        motion = nullptr;
+        buffered = 0;
         dash = think = 0;
         if (e.tech && age % 2 == 0 && Chance(l.guard))
             return (e.room < 55 ? F : Back) | A;
         return 0;
     }
-    if (motion)
-        return Motion();
-    if (recoil || rising) {
-        // RG freezes the defender. The command must start during the last
-        // part of that freeze. Wake-up buffers have character-specific lengths.
+    // Wake-up can end on the last tick of a displayed frame. Keep the
+    // command through the first free frame, never through a hit or a move.
+    if (buffered) {
+        bool free = e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown;
         const auto* r = Available(styles[id], e);
-        if (reverse && r && !e.height && age == (rising ? r->wake : r->rg) &&
+        if ((rising || recoil || free) && !e.height && r && r->command == buffered) {
+            command = buffered;
+            if (free)
+                buffered = 0;
+            return 0;
+        }
+        buffered = 0;
+    }
+    if (recoil || rising) {
+        // RG can still be frozen when the command is first submitted.
+        const auto* r = Available(styles[id], e);
+        if (reverse && r && !e.height && age == (rising ? r->wake : 16) &&
             e.distance < 82 && !e.invulnerable && (recoil || e.foe >= 0xc8 ||
                                                    e.closing > 0 || e.distance < 43)) {
             ++stats.reversals;
-            motion = r->command;
-            return Motion();
+            command = buffered = r->command;
+            return 0;
         }
         if (recoil && age >= 16 && age % 2 == 0 && !e.invulnerable && e.shot > 5) {
             if (e.height && e.distance < 60)
@@ -465,6 +465,7 @@ int Neutral::Decide(const Exchange& e)
 
 uint8_t Neutral::Step(const Exchange& e)
 {
+    command = kCmdNone;
     ++stats.frames;
     if (shotWait)
         --shotWait;
@@ -472,7 +473,7 @@ uint8_t Neutral::Step(const Exchange& e)
         age = 0;
         if (Guarding(e.self) || Knockdown(e.self)) {
             dash = think = 0;
-            motion = nullptr;
+            buffered = 0;
             reverse = Chance(levels[skill].reversal + (e.guard > 260 ? 20 : 0));
             stats.recoil += RG(e.self);
         }

@@ -206,6 +206,7 @@ its blocks' hashes; and the names of the tick lines' fields.
 | `f` | the frame of the fight it ran in (a frame runs three ticks; fewer in the fade after a match's last KO and in some of Shiori's moves; none while paused) |
 | `rng` | `rand()`'s state as the tick began |
 | `in` | each player's input this tick, as a replay's input word: bits 1 right, 2 left, 4 down, 8 up, 0x10-0x80 A-D. For a human the directions and buttons held, as `CPlayer::ReadInput` read them (from the controls or the replay); for the CPU what it chose, the buttons it pressed |
+| `cmd` | Optional per-side CPU RULES command overrides applied after reading both inputs, before `ProcessInput`. Zero leaves the parser result intact. 99 clears an unintended special. Older records omit this field. |
 | `g` | `game_fields`: the round, `m_intro` (nonzero: the round's opening; input is ignored) and whether the round is over (a KO) |
 | `p` | each player's `player_fields`: action and frame, x, y, vx, vy (doubles, exactly: they read back as the same bits), facing, HP (9999 full), power gauge (0-3000), guard gauge (0-360), RF gauge (0-1000), the current combo's hits and damage, hitstop, freeze (the opponent's super flash), the command recognized (0x63 none), rounds won, objects active |
 | `h` | the FNV-1a hash of each block of the state, 9 × 8 hex digits in `blocks` order: the compatibility test's (`p1 p1obj p1char p2 p2obj p2char scene game fx`, [compat.md](compat.md)), so a record's hashes compare with the test's logs |

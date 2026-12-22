@@ -90,9 +90,10 @@ class Runner:
             if path:
                 if path not in self.modules:
                     module = ct.CDLL(path)
-                    module.efz_cpu_rules_v1.restype = ct.c_void_p
-                    self.modules[path] = module
-                rules = self.modules[path].efz_cpu_rules_v1()
+                    api = getattr(module, 'efz_cpu_rules_v2', None) or module.efz_cpu_rules_v1
+                    api.restype = ct.c_void_p
+                    self.modules[path] = module, api()
+                rules = self.modules[path][1]
             for char in settings['chars']:
                 file = settings['combos'].get(char) if combos else None
                 self.entries[pilot, char] = Entry(NAMES.index(char), level, rules,

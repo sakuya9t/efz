@@ -9,7 +9,7 @@
 // the copies' frames are heard, drawn, recorded and sent nowhere.
 //
 // CPU RULES lets a rule-based player handle neutral in offline CPU matches. It
-// uses controller inputs and hands back the side on hit, independently of CPU COMBO.
+// uses controls and direct specials and hands back the side on hit, independently of CPU COMBO.
 // With OPTIONS' CPU COMBO on, the game's CPU in ARCADE and VS CPU plays its combos from
 // an agent file of its character in the agents folders' `cpu` folder: the CPU hands the
 // file its side while its opponent is in a hit reaction (port/agent/play.cpp).
@@ -44,6 +44,8 @@ void AgentsFrame();
 // input.cpp's CInput::GetInput out of netplay: an agent's side gets its input instead of
 // the controls'; with one side an agent, the other side's player may use P1's controls.
 void AgentInput(int player, unsigned char* input);
+// Direct special command for an offline rules side, zero for all other pilots.
+uint8_t CpuCommand(int player);
 // video.cpp, over each frame shown: who plays each side.
 void DrawAgents(SDL_Renderer* renderer);
 // main.cpp, once a frame is done and before it waits for the next: the agents' plans

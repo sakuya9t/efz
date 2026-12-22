@@ -88,7 +88,8 @@ python3 tools/cpu_matrix.py --load v1=tmp/v1.so --versions rules v1 stock \
 Repeat `--load NAME=FILE` for more versions. Only load trusted native libraries
 built for the same platform and CPU interface. The snapshot preserves the decision
 logic. All versions use the current game, perception in `exchange.cpp` and combo
-implementation. Incompatible changes to `Exchange` require a new entry point
+implementation. The loader accepts both pad-only v1 snapshots and v2 snapshots
+that also submit direct special commands. Incompatible changes to `Exchange` require a new entry point
 suffix in `cpu_version.h`, the module and the loader.
 
 ## Results and resuming

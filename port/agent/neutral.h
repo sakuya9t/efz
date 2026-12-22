@@ -25,17 +25,25 @@ struct Exchange {
     // Appended so earlier CPU snapshots can still consume the original prefix.
     bool stepClear = false; // Kaori's low step clears the predicted attack boxes
     int stepFrame = 0; // current animation frame, unaffected by hitstop
+    bool cancellable = true; // current frame permits a command (v2)
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
 constexpr int kCpuLead = 8;
 bool ComboWindow(CPlayer* victim);
 Exchange SeeExchange(CPlayer* self, CPlayer* foe);
+// After the game reads both pads, before ProcessInput. Zero leaves the parser
+// untouched (stock, agents, combos and old snapshots). Returns the override
+// actually applied, for deterministic fight records.
+uint8_t ApplyCpuCommand(CPlayer* player, uint8_t command);
 
 class Neutral {
 public:
     Neutral(int character, int opponent, int level, uint32_t seed);
     uint8_t Step(const Exchange& e);
+    // Alongside the pad byte, a special to give StartCommand this frame.
+    // kCmdNone leaves movement commands intact and rejects stray specials.
+    uint8_t Command() const { return command; }
     void Reset(); // round boundary or combo handoff
     struct Stats {
         int frames = 0, dashes = 0, antiAir = 0, punishes = 0, recoil = 0, reversals = 0;
@@ -49,13 +57,12 @@ private:
     int dash = 0, dashDir = 0, taps = 0, guardPlan = 0, lastGuard = 6;
     int slip = 0; // inputs left to complete Kaori's defensive 66
     bool reverse = false, punish = false;
-    const char* motion = nullptr;
+    uint8_t command = 0, buffered = 0;
 
     int Roll(int n);
     bool Chance(int percent);
     int Hold(int input, int frames);
     int Dash(const Exchange& e, int direction, int frames);
-    int Motion();
     int Guard(const Exchange& e);
     int KaoriStep(const Exchange& e);
     int Air(const Exchange& e);

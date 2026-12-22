@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include "agent/neutral.h"
+#include "efz.h"
 
 using namespace efz::agent;
 
@@ -57,10 +58,8 @@ void Defence()
 
 void Reversals()
 {
-    // Start in RG with the defender still frozen, or in wake-up. Check the
-    // complete sequence, its start frame, and that a missing resource vetoes it.
     auto test = [](int id, int state, bool rf, int power, int delay,
-                   std::initializer_list<int> expected, bool ready = true, int seal = 0) {
+                   int expected, bool ready = true, int seal = 0) {
         Neutral cpu(id, 1, 4, 3);
         auto e = Ground(36);
         e.self = state;
@@ -69,26 +68,91 @@ void Reversals()
         e.rf = rf;
         e.specialReady = ready;
         e.seal = seal;
-        for (int t = 0; t < delay; ++t)
+        for (int t = 0; t < delay; ++t) {
             cpu.Step(e);
+            CHECK(cpu.Command() == kCmdNone);
+        }
         CHECK(cpu.stats.reversals == 0);
-        for (int bits : expected)
-            CHECK(cpu.Step(e) == bits);
-        CHECK(cpu.stats.reversals == int(expected.size() != 0));
+        int input = cpu.Step(e);
+        CHECK(cpu.Command() == expected);
+        if (expected == kCmdNone) {
+            CHECK(cpu.stats.reversals == 0);
+            return;
+        }
+        CHECK(input == 0);
+        // Still frozen, then released between two displayed frames.
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == expected);
+        e.self = kStandUp;
+        e.frozen = false;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == expected);
+        e.self = kFirstCharacterAction;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+        CHECK(cpu.stats.reversals == 1);
     };
-    test(1, 0xa9, true, 0, 14, {F, Down, Down | F | C});
-    test(1, 0xa9, false, 999, 24, {});
-    test(1, 0xa9, false, 1000, 11, {F, Back, Back | Down, Down, Down | F, F | A});
-    test(1, 0x60, true, 0, 20, {F, Down, Down | F | C});
-    test(1, 0x60, true, 3000, 24, {}, true, 2);
-    test(15, 0xa9, false, 0, 14, {F, Down, F | Down | A});
-    test(20, 0xa9, true, 0, 14, {Down, Down | F, F | D});
-    test(20, 0xa9, false, 3000, 24, {});
-    test(20, 0xa9, true, 3000, 24, {}, false);
-    test(14, 0xa9, true, 2999, 24, {});
-    test(14, 0xa9, false, 3000, 7,
-         {Back, Back | Down, Down, F | Down, F, Back, Back | Down, Down, F | Down, F | C});
-    test(21, 0x60, true, 3000, 32, {});
+    test(1, 0xa9, true, 0, 16, kCmd623C);
+    test(1, 0xa9, false, 999, 24, kCmdNone);
+    test(1, 0xa9, false, 1000, 16, CAyu::kCmd641236A);
+    test(1, 0x60, true, 0, 20, kCmd623C);
+    test(1, 0x60, true, 3000, 24, kCmdNone, true, 2);
+    test(15, 0xa9, false, 0, 16, kCmd623A);
+    test(20, 0xa9, true, 0, 16, kCmd236D);
+    test(20, 0xa9, false, 3000, 24, kCmdNone);
+    test(20, 0xa9, true, 3000, 24, kCmdNone, false);
+    test(14, 0xa9, true, 2999, 24, kCmdNone);
+    test(14, 0xa9, false, 3000, 16, CIkumi::kCmd4123641236C);
+    test(21, 0x60, true, 3000, 32, kCmdNone);
+
+    // An interruption, lost RF or a combo handoff discards an armed reversal.
+    for (int interrupted : std::initializer_list<int>{kFirstHitReaction, kRecoilGuardStand, kStand}) {
+        Neutral cpu(1, 4, 4, 3);
+        auto e = Ground(36);
+        e.self = kRecoilGuardStand;
+        e.rf = true;
+        for (int t = 0; t <= 16; ++t)
+            cpu.Step(e);
+        CHECK(cpu.Command() == kCmd623C);
+        if (interrupted == kStand) {
+            cpu.Reset();
+            CHECK(cpu.Command() == 0);
+        } else {
+            e.self = interrupted;
+            e.rf = interrupted != kRecoilGuardStand;
+            cpu.Step(e);
+            CHECK(cpu.Command() == kCmdNone);
+        }
+        e.self = kStandUp;
+        cpu.Step(e);
+        CHECK(cpu.Command() == kCmdNone);
+    }
+}
+
+void Shots()
+{
+    auto test = [](int id, int command) {
+        auto e = Ground(240);
+        e.heldHorizontal = true; // walking forward used to turn 236 into 623
+        int shots = 0;
+        for (int seed = 1; seed <= 100; ++seed) {
+            Neutral cpu(id, 1, 4, seed);
+            int bits = cpu.Step(e);
+            if (cpu.Command() == kCmdNone)
+                continue;
+            Neutral locked(id, 1, 4, seed);
+            Exchange startup = e;
+            startup.cancellable = false;
+            locked.Step(startup);
+            CHECK(locked.Command() == kCmdNone);
+            ++shots;
+            CHECK(bits == 0 && cpu.Command() == command);
+            cpu.Step(e);
+            CHECK(cpu.Command() == kCmdNone);
+        }
+        CHECK(shots > 0);
+    };
+    test(16, kCmd236A);
+    test(9, kCmd236B);
+    test(18, CMizukaB::kCmd41236A);
+    test(23, CMisuzu::kCmd421A);
 }
 
 void Movement()
@@ -244,6 +308,7 @@ void AllCharacters()
                 e.strike = e.foe ? 8 - i % 27 : 999;
                 int x = left.Step(e);
                 CHECK(x == right.Step(e));
+                CHECK(left.Command() == right.Command());
                 CHECK((x & 3) != 3 && (x & 12) != 12);
             }
         }
@@ -256,6 +321,7 @@ int main()
 {
     Defence();
     Reversals();
+    Shots();
     Movement();
     KaoriStep();
     Punish();

@@ -1156,6 +1156,12 @@ void AgentInput(int player, unsigned char* input)
         *input |= LocalControls();
 }
 
+uint8_t CpuCommand(int player)
+{
+    const Side& s = g_cpu[player];
+    return s.playing && s.neutral && !s.handed ? s.neutral->Command() : 0;
+}
+
 bool AgentPlanning()
 {
     return g_planning;

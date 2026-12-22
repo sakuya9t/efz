@@ -110,6 +110,20 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
 
 } // namespace
 
+uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
+{
+    if (!command || p->m_cpu || p->m_game->m_intro || p->m_game->m_roundOver)
+        return 0;
+    // A decision spans several ticks. Once the move starts, stop presenting
+    // the command. Never turn a normal button into a buffered special.
+    if (p->pattern >= kFirstCharacterAction)
+        command = kCmdNone;
+    if (command == kCmdNone && (p->m_command < kCmd236A || p->m_command == kCmdNone))
+        return 0;
+    p->m_command = command;
+    return command;
+}
+
 bool ComboWindow(CPlayer* victim)
 {
     return victim->IsInHitstun() &&
@@ -121,6 +135,9 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q)
     Exchange e;
     int toward = q->x > p->x ? 1 : -1;
     e.self = p->pattern;
+    e.cancellable = p->pattern < 505 && p->frame < p->anims[p->pattern].frameCount &&
+                    p->m_patterns[p->pattern].frames &&
+                    (p->m_patterns[p->pattern].frames[p->frame].flagsB0 & kStateCancellable);
     e.foe = q->pattern;
     e.distance = int(std::abs(q->x - p->x));
     e.room = int(toward > 0 ? p->x - 20 : 619 - p->x);
@@ -148,6 +165,8 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q)
         e.shotReady = static_cast<CAkane*>(p)->m_helperState == 0;
     if (p->m_charId == 8)
         e.shotReady = static_cast<CShiori*>(p)->m_summonOut == 0;
+    if (p->m_charId == 9)
+        e.shotReady = static_cast<CSayuri*>(p)->m_shotsOut == 0;
     if (p->m_charId == 10 || p->m_charId == 22) {
         int warm = static_cast<CNayuki*>(p)->m_warmUp;
         e.specialReady = warm > 1;
