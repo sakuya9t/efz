@@ -542,6 +542,12 @@ combo planner has its own randomness and time budget.
 - Ayu, Mayu, Sayuri, Nayuki, Akiko, Kanna and Misuzu use 66 as an airborne
   approach. Mai hops low and Kaori steps. The CPU walks when it needs to
   stay grounded and stop near a rising opponent.
+- Kaori's 66 has a 20-pixel hurtbox on animation frames 2–5 (ticks
+  12–44). She can slip under high attacks and projectiles, but low hits
+  and throws still connect. Levels 3 and 4 check the visible boxes and
+  allow time for both forward taps and the four-frame startup. During
+  the follow-up window she can stay low through an incoming hit, then
+  use 66A up close or 66B for extra reach.
 - Reversals use character-specific commands, costs and input timing from
   EFZ's command handlers and the RG and wake-up tests in
   [motions.py](../runs/human-ayu/motions.py). For example, Mishio can use

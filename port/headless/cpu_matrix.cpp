@@ -1,6 +1,7 @@
 // The game worker for tools/cpu_matrix.py. One environment per process, reused
 // between matches. No window, Python decisions or wall-clock planning limits.
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -63,7 +64,9 @@ struct Driver {
     {
         rules = e.rules;
         if (rules) {
-            if (rules->exchangeSize != sizeof(agent::Exchange))
+            // The first v1 snapshots end just before the Kaori observations.
+            if (rules->exchangeSize != sizeof(agent::Exchange) &&
+                rules->exchangeSize != offsetof(agent::Exchange, stepClear))
                 throw std::runtime_error("incompatible CPU version (Exchange layout)");
             brain = rules->create(e.character, other, e.level, seed);
         }

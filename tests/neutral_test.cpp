@@ -138,6 +138,73 @@ void Movement()
     CHECK(guard.Step(e) == (F | C));
 }
 
+void KaoriStep()
+{
+    // A shot high enough to step under, with just enough time for 656.
+    auto e = Ground(115);
+    e.stepClear = true;
+    e.shot = 6;
+    Neutral cpu(13, 1, 4, 42);
+    CHECK(cpu.Step(e) == F);
+    e.heldHorizontal = true;
+    --e.shot;
+    CHECK(cpu.Step(e) == 0);
+    e.heldHorizontal = false;
+    --e.shot;
+    CHECK(cpu.Step(e) == F);
+    e.self = 0xfa;
+    e.distance = 45;
+    e.shot = 1;
+    for (int i = 0; i <= 5; ++i) {
+        e.stepFrame = i;
+        CHECK(cpu.Step(e) == 0);
+    }
+    e.shot = 999;
+    CHECK(cpu.Step(e) == A);
+    e.distance = 78;
+    CHECK(cpu.Step(e) == 0);
+    e.stepFrame = 6;
+    CHECK(cpu.Step(e) == B);
+    e.self = 0xfb;
+    e.distance = 34;
+    CHECK(cpu.Step(e) == A);
+
+    // Walking requires an extra release. A low box appearing mid-input
+    // must stop the dash and allow ordinary defence.
+    cpu.Reset();
+    e = Ground(98);
+    e.stepClear = true;
+    e.shot = 7;
+    e.heldHorizontal = true;
+    CHECK(cpu.Step(e) == 0);
+    e.heldHorizontal = false;
+    e.shot = 6;
+    CHECK(cpu.Step(e) == F);
+    e.stepClear = false;
+    e.shot = 1;
+    CHECK(cpu.Step(e) == (Back | Down));
+    for (int i = 0; i < 5; ++i) {
+        Neutral guard(i == 4 ? 1 : 13, 1, 4, 42);
+        e = Ground(100);
+        e.stepClear = i != 0;
+        e.shot = i == 1 ? 5 : 6;
+        e.heldHorizontal = i == 2;
+        e.seal = i == 3;
+        CHECK(guard.Step(e) != F && guard.stats.dashes == 0);
+    }
+
+    // A visible strike still requires a reaction.
+    Neutral dodge(13, 1, 4, 42);
+    e = Ground(100);
+    e.stepClear = true;
+    e.foe = 0xca;
+    e.strike = 8;
+    e.frozen = true;
+    CHECK(dodge.Step(e) == 0);
+    e.frozen = false;
+    CHECK(dodge.Step(e) == F && dodge.stats.dashes == 1);
+}
+
 void Punish()
 {
     for (int time : {3, 4, 5, 9}) {
@@ -190,6 +257,7 @@ int main()
     Defence();
     Reversals();
     Movement();
+    KaoriStep();
     Punish();
     AllCharacters();
 }

@@ -22,6 +22,9 @@ struct Exchange {
     int recovery = 0; // after the last active box
     int guardMask = 3, shotMask = 3; // stand = 1, crouch = 2
     int wakeIn = 0; // opponent rising
+    // Appended so earlier CPU snapshots can still consume the original prefix.
+    bool stepClear = false; // Kaori's low step clears the predicted attack boxes
+    int stepFrame = 0; // current animation frame, unaffected by hitstop
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
@@ -44,6 +47,7 @@ private:
     int last = -1, previousFoe = -1, age = 0, seen = 0;
     int think = 0, hold = 0, shotWait = 0, guardHabit = 0, rushHabit = 0;
     int dash = 0, dashDir = 0, taps = 0, guardPlan = 0, lastGuard = 6;
+    int slip = 0; // inputs left to complete Kaori's defensive 66
     bool reverse = false, punish = false;
     const char* motion = nullptr;
 
@@ -53,6 +57,7 @@ private:
     int Dash(const Exchange& e, int direction, int frames);
     int Motion();
     int Guard(const Exchange& e);
+    int KaoriStep(const Exchange& e);
     int Air(const Exchange& e);
     int Ground(const Exchange& e);
     int Decide(const Exchange& e);

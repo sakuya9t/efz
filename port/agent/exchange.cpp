@@ -39,6 +39,14 @@ void Strike(Exchange& e, CPlayer* q, int toward)
             int dy = e.otherHeight - e.height + (e.fall - e.otherFall) * lead;
             // Rectangles are relative to the sprite, not its stage origin.
             const auto& sprite = anim.frames[i];
+            // A step advances into range. Check all boxes, even a lower one
+            // behind the first contact. A throw checks the push box instead.
+            // Leave a frame before Kaori stands up. Misaki's 5C repeats
+            // animation frames 5..7 twice beyond their nominal duration.
+            if (e.stepClear && at <= 17 &&
+                ((f.flagsAA & kAttackThrow) || e.otherHeight || box.bottom - sprite.y >= -20 ||
+                 ticks + sprite.duration > 42 || (q->m_charId == 7 && q->pattern == CMisaki::k5C)))
+                e.stepClear = false;
             int dx = (e.distance - e.closing * lead) * -toward * q->facing;
             if (at >= e.strike || dx + 22 < box.left - sprite.x ||
                 dx - 22 > box.right - sprite.x || dy < box.top - sprite.y ||
@@ -80,12 +88,17 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
             }
             // Project the current box, including arcing, stationary and rear shots.
             double vx = self->vx * self->facing - o.vx * o.facing;
-            for (int t = 0; t <= 20 && t < e.shot; ++t) {
+            for (int t = 0; t <= 20 && (t < e.shot || e.stepClear); ++t) {
                 int ticks = 3 * t;
                 double x = (self->x - o.x + vx * ticks) * o.facing + sprite.x;
                 double y = self->y - o.y + (self->vy - o.vy) * ticks + sprite.y
                            - 0.5 * o.ay * ticks * (ticks + 1);
-                if (x + 22 < box.left || x - 22 > box.right ||
+                // Account for the extended forward hurtbox and travel of
+                // Kaori's step, including a second shot or a descending shot.
+                if (e.stepClear && t <= 17 && x + 105 >= box.left && x - 105 <= box.right &&
+                    y >= box.top && y - 20 <= box.bottom)
+                    e.stepClear = false;
+                if (t >= e.shot || x + 22 < box.left || x - 22 > box.right ||
                     y < box.top || y - 100 > box.bottom)
                     continue;
                 e.shot = t;
@@ -158,6 +171,10 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q)
     e.rgWindow = p->m_recoilGuardWindow;
     e.heldHorizontal = p->m_heldDirection != 0;
     e.airDash = p->m_airDashes < airLimit && e.seal == 0;
+    if (p->m_charId == 13 && !e.height) {
+        e.stepClear = true;
+        e.stepFrame = p->frame;
+    }
     Strike(e, q, toward);
     Objects(e, p, p, toward);
     Objects(e, q, p, toward);

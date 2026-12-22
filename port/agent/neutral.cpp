@@ -162,7 +162,7 @@ Neutral::Neutral(int character, int opponent, int level, uint32_t seed)
 void Neutral::Reset()
 {
     last = previousFoe = -1;
-    think = hold = dash = guardPlan = shotWait = 0;
+    think = hold = dash = slip = guardPlan = shotWait = 0;
     reverse = punish = false;
     motion = nullptr;
     lastGuard = Back | Down;
@@ -231,6 +231,45 @@ int Neutral::Guard(const Exchange& e)
         return guard & Down;
     lastGuard = guard;
     return guard;
+}
+
+int Neutral::KaoriStep(const Exchange& e)
+{
+    const int contact = std::min(e.strike, e.shot);
+    if (e.self == 0xfa || e.self == 0xfb) {
+        dash = think = slip = 0;
+        // kDashStep and kBackdashStep lower the hurtbox to 20 px on
+        // animation frames 2..5. Starting a follow-up raises it again.
+        if (e.stepFrame < 5)
+            return 0;
+        if (e.stepFrame > 6)
+            return -1;
+        if (e.stepFrame == 5 && e.stepClear && contact <= 3)
+            return 0;
+        if (e.invulnerable || e.otherHeight > 80)
+            return 0;
+        // A converts more reliably. Give the step time to close before
+        // reaching with B at the end of the follow-up window.
+        if (e.distance <= 64)
+            return A;
+        return e.stepFrame == 6 && e.distance <= 88 ? B : 0;
+    }
+    // The second forward press starts a four-frame vulnerable startup.
+    // Count both taps and a potential initial release against the deadline.
+    int lead = slip ? slip - 1 : 2 + int(e.heldHorizontal);
+    if (e.seal || e.height || e.self > 3 || !e.stepClear || contact < lead + 4 ||
+        contact > lead + 12 || e.distance > 165) {
+        slip = 0;
+        return -1;
+    }
+    if (!slip) {
+        if (skill < 2 || (e.strike <= e.shot && seen < levels[skill].reaction))
+            return -1;
+        ++stats.dashes;
+        dash = think = 0;
+        slip = lead + 1;
+    }
+    return --slip % 2 ? 0 : F;
 }
 
 int Neutral::Air(const Exchange& e)
@@ -338,6 +377,8 @@ int Neutral::Ground(const Exchange& e)
 int Neutral::Decide(const Exchange& e)
 {
     const Skill& l = levels[skill];
+    if (slip && (e.frozen || e.self > 3))
+        slip = 0;
     bool rising = e.self == 0x60;
     bool recoil = RG(e.self);
     bool hit = e.self >= 0x32 && e.self <= 0x95;
@@ -380,7 +421,14 @@ int Neutral::Decide(const Exchange& e)
         int guard = Guard(e);
         return guard >= 0 ? guard : lastGuard;
     }
-    if (e.frozen || (e.self >= 0xc8 && !Running(e.self, id)))
+    if (e.frozen)
+        return 0;
+    if (styles[id].dash == StepDash) {
+        int step = KaoriStep(e);
+        if (step >= 0)
+            return step;
+    }
+    if (e.self >= 0xc8 && !Running(e.self, id))
         return 0;
     // A threat can interrupt movement, even in the middle of 66.
     int guard = Guard(e);
