@@ -1,0 +1,195 @@
+// Combat decisions with synthetic sightings, no game data or agent files.
+#include <cstdio>
+#include <cstdlib>
+#include <initializer_list>
+#include "agent/neutral.h"
+
+using namespace efz::agent;
+
+namespace {
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); \
+                                  std::exit(1); } } while (false)
+
+constexpr int F = 1, Back = 2, Down = 4, Up = 8, A = 16, B = 32, C = 64, D = 128;
+
+Exchange Ground(int distance)
+{
+    Exchange e;
+    e.room = 160;
+    e.distance = distance;
+    return e;
+}
+
+void Defence()
+{
+    // A fresh press only when it is safe. A closer shot beats the wind-up.
+    int timed = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        Neutral cpu(1, 4, 4, seed);
+        auto e = Ground(150);
+        e.shot = 6;
+        e.heldHorizontal = true;
+        if (cpu.Step(e) != Down)
+            continue;
+        ++timed;
+        e.heldHorizontal = false;
+        e.shot = 2;
+        CHECK(cpu.Step(e) == (Back | Down));
+        e.heldHorizontal = true;
+        e.rgWindow = 52;
+        e.shot = 4;
+        CHECK(cpu.Step(e) == (Back | Down));
+    }
+    CHECK(timed > 30 && timed < 90);
+
+    for (int mask : {1, 2}) {
+        auto e = Ground(70);
+        e.foe = 0xcb;
+        e.self = 0x99;
+        e.guardMask = mask;
+        e.strike = 1;
+        Neutral cpu(1, 4, 4, 1);
+        cpu.Step(e);
+        CHECK(cpu.Step(e) == (mask == 1 ? Back : Back | Down));
+    }
+}
+
+void Reversals()
+{
+    // Start in RG with the defender still frozen, or in wake-up. Check the
+    // complete sequence, its start frame, and that a missing resource vetoes it.
+    auto test = [](int id, int state, bool rf, int power, int delay,
+                   std::initializer_list<int> expected, bool ready = true, int seal = 0) {
+        Neutral cpu(id, 1, 4, 3);
+        auto e = Ground(36);
+        e.self = state;
+        e.frozen = state == 0xa9;
+        e.power = power;
+        e.rf = rf;
+        e.specialReady = ready;
+        e.seal = seal;
+        for (int t = 0; t < delay; ++t)
+            cpu.Step(e);
+        CHECK(cpu.stats.reversals == 0);
+        for (int bits : expected)
+            CHECK(cpu.Step(e) == bits);
+        CHECK(cpu.stats.reversals == int(expected.size() != 0));
+    };
+    test(1, 0xa9, true, 0, 14, {F, Down, Down | F | C});
+    test(1, 0xa9, false, 999, 24, {});
+    test(1, 0xa9, false, 1000, 11, {F, Back, Back | Down, Down, Down | F, F | A});
+    test(1, 0x60, true, 0, 20, {F, Down, Down | F | C});
+    test(1, 0x60, true, 3000, 24, {}, true, 2);
+    test(15, 0xa9, false, 0, 14, {F, Down, F | Down | A});
+    test(20, 0xa9, true, 0, 14, {Down, Down | F, F | D});
+    test(20, 0xa9, false, 3000, 24, {});
+    test(20, 0xa9, true, 3000, 24, {}, false);
+    test(14, 0xa9, true, 2999, 24, {});
+    test(14, 0xa9, false, 3000, 7,
+         {Back, Back | Down, Down, F | Down, F, Back, Back | Down, Down, F | Down, F | C});
+    test(21, 0x60, true, 3000, 32, {});
+}
+
+void Movement()
+{
+    // The same knockdown is a safe run-in for Ikumi. Ayu must walk so she
+    // can stop on the ground. A new threat also cancels a pending second tap.
+    auto e = Ground(215);
+    e.foe = 0x63;
+    Neutral run(14, 0, 4, 1), rise(1, 0, 4, 1);
+    CHECK(run.Step(e) == F && run.Step(e) == 0 && run.Step(e) == F);
+    CHECK(rise.Step(e) == F && rise.Step(e) == F && rise.Step(e) == F);
+    run.Reset();
+    CHECK(run.Step(e) == F);
+    e.shot = 1;
+    CHECK(run.Step(e) == (Back | Down));
+    e.shot = 999;
+    e.seal = 1;
+    CHECK(run.Step(e) == F && run.Step(e) == F);
+
+    // Start 66 from a walk with a release. Feed the observed ascent back
+    // to the CPU and check the approach switches to an air normal.
+    for (int id : {1, 5, 9, 10, 16, 19, 23}) {
+        Neutral approach(id, 1, 4, 3);
+        e = Ground(240);
+        e.heldHorizontal = true;
+        e.cover = true;
+        CHECK(approach.Step(e) == 0);
+        CHECK(approach.Step(e) == F);
+        CHECK(approach.Step(e) == 0);
+        CHECK(approach.Step(e) == F);
+        e.self = 0xa3;
+        e.distance = 64;
+        e.height = 36;
+        e.fall = -2;
+        CHECK(approach.Step(e) == C);
+    }
+
+    Neutral guard(14, 1, 4, 5);
+    e = Ground(110);
+    e.foe = 0xa3;
+    CHECK(guard.Step(e) == C);
+    CHECK(guard.stats.antiAir == 1);
+    e.height = 90;
+    e.otherHeight = 84;
+    e.distance = 36;
+    e.foe = 5;
+    CHECK(guard.Step(e) == (F | C));
+}
+
+void Punish()
+{
+    for (int time : {3, 4, 5, 9}) {
+        Neutral cpu(1, 4, 4, 77);
+        auto e = Ground(36);
+        e.foe = 0xcb;
+        e.frozen = true;
+        cpu.Step(e);
+        e.frozen = false;
+        e.recovery = time;
+        int bits = cpu.Step(e);
+        CHECK(cpu.stats.punishes == int(time >= 4));
+        if (time == 4)
+            CHECK(bits == A);
+        if (time == 5 || time == 9)
+            CHECK(bits == B);
+    }
+    // Ayu's far B reaches here, close B and the jab do not.
+    Neutral cpu(1, 4, 4, 77);
+    auto e = Ground(94);
+    e.foe = 0xcb;
+    e.frozen = true;
+    cpu.Step(e);
+    e.frozen = false;
+    e.recovery = 7;
+    CHECK(cpu.Step(e) == B && cpu.stats.punishes == 1);
+}
+
+void AllCharacters()
+{
+    for (int id = 0; id < 25; ++id) {
+        for (int level = 1; level <= 4; ++level) {
+            Neutral left(id, 24 - id, level, 42), right(id, 24 - id, level, 42);
+            for (int i = 0; i < 500; ++i) {
+                auto e = Ground(20 + (i * 11) % 235);
+                e.foe = (i % 27 < 8) ? 0xc8 : 0;
+                e.strike = e.foe ? 8 - i % 27 : 999;
+                int x = left.Step(e);
+                CHECK(x == right.Step(e));
+                CHECK((x & 3) != 3 && (x & 12) != 12);
+            }
+        }
+    }
+}
+
+} // namespace
+
+int main()
+{
+    Defence();
+    Reversals();
+    Movement();
+    Punish();
+    AllCharacters();
+}

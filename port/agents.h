@@ -8,6 +8,8 @@
 // of the fight in the time between frames (agent/routes.h), as play.py --assist does;
 // the copies' frames are heard, drawn, recorded and sent nowhere.
 //
+// CPU RULES lets a rule-based player handle neutral in offline CPU matches. It
+// uses controller inputs and hands back the side on hit, independently of CPU COMBO.
 // With OPTIONS' CPU COMBO on, the game's CPU in ARCADE and VS CPU plays its combos from
 // an agent file of its character in the agents folders' `cpu` folder: the CPU hands the
 // file its side while its opponent is in a hit reaction (port/agent/play.cpp).
@@ -31,6 +33,8 @@ struct AgentOptions {
     // --cpu-combos on|off: the CPU's combos for this run, whatever OPTIONS says (-1: as it
     // says).
     int cpuCombos = -1;
+    int cpuRules = -1; // --cpu-rules, independent of the combo library
+    uint32_t seed = 0;
 };
 void InitAgents(const AgentOptions& options);
 // main.cpp, each frame before the scene's update, out of netplay: the agents' inputs of
@@ -61,6 +65,8 @@ const char* AgentFileName(int side);
 // its combos from its character's file.
 void SetCpuCombos(bool on);
 bool CpuCombos();
+void SetCpuRules(bool on);
+bool CpuRules();
 // The fight recorder, as a fight begins: the file that plays side's combos for the CPU
 // (its file name; null: none) and the share of the most damaging combo its level aims
 // at (1 at level 4).

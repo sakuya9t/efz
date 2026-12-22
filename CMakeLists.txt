@@ -164,7 +164,9 @@ foreach(f config keys music local practice replay tournament)
   list(APPEND EFZ_SDL_SOURCES ${CMAKE_SOURCE_DIR}/port/revival/${f}.cpp)
 endforeach()
 # Agents playing in the game: on character select and in netplay (docs/agents.md).
-list(APPEND EFZ_SDL_SOURCES ${CMAKE_SOURCE_DIR}/port/agent/play.cpp)
+list(APPEND EFZ_SDL_SOURCES ${CMAKE_SOURCE_DIR}/port/agent/play.cpp
+                            ${CMAKE_SOURCE_DIR}/port/agent/neutral.cpp
+                            ${CMAKE_SOURCE_DIR}/port/agent/exchange.cpp)
 
 # What every target compiling the game needs. The recovered code reads every structure
 # through casts of other types, so the compiler may not assume the types keep apart;
@@ -289,6 +291,32 @@ if(EFZ_HEADLESS)
     target_link_options(efz-headless PRIVATE --coverage)
   endif()
 
+  # tools/cpu_matrix.py. Keep the rules in a small, separately archivable
+  # library so two revisions can play in the very same headless game.
+  add_library(efz-cpu-rules SHARED port/agent/neutral.cpp port/headless/cpu_version.cpp)
+  target_include_directories(efz-cpu-rules PRIVATE port)
+  add_library(efz-cpu-matrix SHARED port/headless/cpu_matrix.cpp port/agent/exchange.cpp
+              $<TARGET_OBJECTS:efz_headless>)
+  efz_game_target(efz-cpu-matrix)
+  target_include_directories(efz-cpu-matrix PRIVATE port/headless)
+  target_compile_definitions(efz-cpu-matrix PRIVATE EFZ_MULTI_INSTANCE EFZ_ENV_BUILD)
+  target_link_libraries(efz-cpu-matrix PRIVATE Threads::Threads)
+  add_dependencies(efz-cpu-matrix efz-cpu-rules)
+  set_target_properties(efz-cpu-rules efz-cpu-matrix PROPERTIES PREFIX ""
+                        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  if(MSVC)
+    target_link_options(efz-cpu-matrix PRIVATE $<$<NOT:$<CONFIG:Debug>>:/LTCG>)
+  elseif(MINGW)
+    target_link_options(efz-cpu-matrix PRIVATE -static)
+    target_link_options(efz-cpu-rules PRIVATE -static)
+  elseif(NOT APPLE)
+    # As for efz_env, keep the game's arena allocator local.
+    target_link_options(efz-cpu-matrix PRIVATE -Wl,-Bsymbolic)
+  endif()
+  if(EFZ_COVERAGE)
+    target_link_options(efz-cpu-matrix PRIVATE --coverage)
+  endif()
+
   # efz-bench: speed and determinism of efz_env.
   add_executable(efz-bench ${CMAKE_SOURCE_DIR}/port/headless/bench.cpp)
   target_link_libraries(efz-bench PRIVATE efz_env)
@@ -297,8 +325,14 @@ if(EFZ_HEADLESS)
   endif()
 endif()
 
-# The floating point emulation must give the same bits everywhere (tests/x87_test.cpp).
 enable_testing()
+
+# Offline CPU decisions without SDL or game assets.
+add_executable(efz-neutral-test tests/neutral_test.cpp port/agent/neutral.cpp)
+target_include_directories(efz-neutral-test PRIVATE port)
+add_test(NAME neutral COMMAND efz-neutral-test)
+
+# The floating point emulation must give the same bits everywhere (tests/x87_test.cpp).
 add_executable(efz-x87-test tests/x87_test.cpp port/x87.cpp)
 target_include_directories(efz-x87-test PRIVATE port)
 target_compile_options(efz-x87-test PRIVATE
@@ -359,6 +393,11 @@ if(EFZ_HEADLESS)
   # The Python package against the library (skipped without numpy).
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    if(Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+      add_test(NAME cpu-matrix COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/cpu_matrix_test.py)
+      set_tests_properties(cpu-matrix PROPERTIES LABELS headless
+                           ENVIRONMENT "EFZ_MATRIX_BUILD=$<TARGET_FILE_DIR:efz-cpu-matrix>")
+    endif()
     add_test(NAME headless-python
              COMMAND Python3::Interpreter -m unittest discover -s python/tests -t python -v
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

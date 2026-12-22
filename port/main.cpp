@@ -74,6 +74,7 @@
 //
 // The CPU's combos (docs/agents.md): with OPTIONS' CPU COMBO on (options.ini), the CPU of
 // ARCADE and VS CPU plays its combos from its character's file in agents/cpu.
+//   --cpu-rules on|off     use rule-based neutral in ARCADE and VS CPU
 //   --cpu-combos on|off
 //                     on or off for this run, whatever OPTIONS says (not saved)
 //
@@ -360,7 +361,8 @@ static void Usage(const char* name)
             "[--keys SCRIPT] [--dump DIR] [--dump-every N] "
             "[--host | --join ADDRESS] [--port N] [--name NAME] [--delay N] [--agent FILE] "
             "[--idle-timeout S] "
-            "[--agent-p1 FILE] [--agent-p2 FILE] [--cpu-combos on|off] [--tournament]\n",
+            "[--agent-p1 FILE] [--agent-p2 FILE] [--cpu-combos on|off] "
+            "[--cpu-rules on|off] [--tournament]\n",
             name);
 }
 
@@ -464,6 +466,9 @@ int EfzMain(int argc, char** argv)
             agentOptions.p2 = argv[++i];
         else if (a == "--tournament")
             tournament = true;
+        else if (a == "--cpu-rules" && more && (std::string(argv[i + 1]) == "on" ||
+                                                std::string(argv[i + 1]) == "off"))
+            agentOptions.cpuRules = std::string(argv[++i]) == "on";
         else if (a == "--cpu-combos" && more && (std::string(argv[i + 1]) == "on" ||
                                                  std::string(argv[i + 1]) == "off"))
             agentOptions.cpuCombos = std::string(argv[++i]) == "on";
@@ -651,7 +656,8 @@ int EfzMain(int argc, char** argv)
         efz::InitTool(toolFiles); // the replay tool: no menus, no agents, no network
     } else if (!harness && replay.empty() && !converting) {
         agentOptions.fast = fast;
-        efz::InitOptions(); // options.ini, and OPTIONS' CPU COMBO row
+        efz::InitOptions(); // options.ini and the native OPTIONS page
+        agentOptions.seed = seed;
         efz::InitAgents(agentOptions);
         efz::InitNetplay(netOptions);
         efz::InitRecords(); // the REPLAY menu's RECORDS page

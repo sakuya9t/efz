@@ -1986,3 +1986,13 @@ int32_t efz_env_agent_choose(const EfzAgent* a, const float* input, int32_t star
 }
 
 } // extern "C"
+
+// Private to the single-slot CPU match runner. Like efz_env_agent_attach,
+// reuse the slot's live arena and the planner's snapshot implementation.
+namespace efz::headless {
+std::unique_ptr<agent::World> CpuMatchWorld(EfzEnv* env, char** arena)
+{
+    *arena = env->slots[0].arena;
+    return std::make_unique<EnvWorld>(env->slots[0]);
+}
+} // namespace efz::headless

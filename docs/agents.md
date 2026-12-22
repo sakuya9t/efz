@@ -504,6 +504,55 @@ between frames, out of the session's frames; nothing of it reaches the match, it
 its replay or the sync records. A plan is dropped more often online (the game elsewhere):
 the opponent's inputs, or a rollback, change the frames it was made for.
 
+## Rule-based neutral
+
+Use the [CPU version matrix](cpu-matrix.md) to compare the original CPU,
+current rules and saved revisions in seeded headless matches.
+
+Turn on **OPTIONS → NATIVE → CPU RULES** to play against the rules CPU in
+VS CPU or ARCADE. The switch defaults to off and saves as `cpu_rules=1` in
+`options.ini`. For one run with the existing combo library enabled, use
+
+```sh
+efz --cpu-rules on --cpu-combos on
+```
+
+The switches are independent. With CPU RULES on, each offline CPU uses
+ordinary controller inputs for spacing, defence, wake-up and the opening hit.
+On hit, [CPU COMBO](#the-cpus-combos) takes over if enabled and a usable file
+is available. Otherwise the game's CPU handles that hit reaction. Rules resume
+at knockdown or the end of hitstun. The rules need no agent files, Python
+runtime or data tables beyond the game itself.
+
+The decision loop in [neutral.cpp](../port/agent/neutral.cpp) adapts the short
+movement plans, spacing decisions and timed defence from AI Girls Battle.
+The CPU level controls decision intervals, reactions and willingness to punish.
+A separate random stream seeded from `--seed` drives the rules. The existing
+combo planner has its own randomness and time budget.
+
+- [exchange.cpp](../port/agent/exchange.cpp) projects the opponent's animation
+  boxes and active projectiles. A new threat can interrupt a walk or dash.
+  Level 4 sometimes releases horizontal input before contact to arm EFZ's
+  recoil guard. The CPU reads its own RG window and only counters after
+  seeing an RG or during its wake-up buffer.
+- Ground pokes use measured contact times and ranges against crouching Ayu.
+  Close and far B use each character's distance threshold. The opponent's
+  last active box and remaining animation guide whiff punishment. Cancels,
+  changing trajectories and other hurtboxes can make these estimates miss.
+- Ayu, Mayu, Sayuri, Nayuki, Akiko, Kanna and Misuzu use 66 as an airborne
+  approach. Mai hops low and Kaori steps. The CPU walks when it needs to
+  stay grounded and stop near a rising opponent.
+- Reversals use character-specific commands, costs and input timing from
+  EFZ's command handlers and the RG and wake-up tests in
+  [motions.py](../runs/human-ayu/motions.py). For example, Mishio can use
+  623A without meter, Ayu's 623C needs RF, and Kano's 236D needs RF and a
+  charge gauge below 10000. Minagi falls back to defence and normals.
+
+For diagnostics, the fight log reports rule-controlled frames, RG successes
+and attempts at dashes, anti-airs, punishes and reversals. The fight recorder
+stores controller inputs and changes of CPU ownership for playback. The
+`neutral` CTest exercises the decisions without a game installation.
+
 ## The CPU's combos
 
 The game's own CPU (`CpuInput`) guards, recoil-guards and wakes up well at level 4, but its
@@ -536,11 +585,9 @@ python runs/hub.py upload --into cpu ~/dev/efz/tmp/cpu-combos/*.efzagent \
 
 A character with no file there keeps the CPU's own combos; the log says so at the fight.
 
-**How it plays.** The CPU plays as it always does: its neutral, its guard, its recoil
-guards and okizeme are its own. The file's player watches the whole fight as it would play
-it, and while the CPU's opponent is in a hit reaction (and not down) the side is the
-file's: `CPlayer::m_cpu` is off for those frames, so the CPU's decisions stop and the
-side reads its controls, which the file gives. Once the opponent is out of the hit
+**How it plays.** The file's player watches the whole fight, including neutral played
+by either the original CPU or CPU RULES. During the opponent's hit reaction before
+knockdown the file supplies the controls with `CPlayer::m_cpu` off. Once the opponent is out of the hit
 reaction, down, or the round over, the CPU has the side back. The file's player sees what
 the CPU pressed in the frames it played, as its own inputs (`Player::Played`).
 

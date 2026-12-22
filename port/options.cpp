@@ -6,7 +6,7 @@
 //              or off, and each of them; the music
 //   3 NETPLAY  EfzRevival's netplay settings: the hole-punching server, the rollback and
 //              the rest
-//   4 NATIVE   the native game's: the CPU's combos (docs/agents.md); the fight records
+//   4 NATIVE   the CPU's neutral and combos (docs/agents.md), the fight records
 //              of the modes but VS HUMAN (docs/logging.md); the language, the
 //              resolution and HD output, to come
 //
@@ -58,6 +58,7 @@ void Save()
         LogWarn("options", "cannot write options.ini");
         return;
     }
+    fprintf(f, "cpu_rules=%d\n", CpuRules() ? 1 : 0);
     fprintf(f, "cpu_combos=%d\nrecord_cpu_fights=%d\nrevival=%d\npractice_tools=%d\n"
                "replay_tools=%d\ninput_display=%d\nhole_punching_server=%s\n",
             CpuCombos() ? 1 : 0, g_set.cpuRecords, g_set.revival, g_set.practice, g_set.replay,
@@ -82,6 +83,8 @@ void Load()
         bool on = value == "1";
         if (key == "cpu_combos")
             SetCpuCombos(on);
+        else if (key == "cpu_rules")
+            SetCpuRules(on);
         else if (key == "record_cpu_fights")
             g_set.cpuRecords = on;
         else if (key == "revival")
@@ -282,6 +285,15 @@ void BuildPages()
                "The fight records (logs, the REPLAY menu's) of ARCADE, VS CPU, PRACTICE, the "
                "demo and the replays played. OFF: only VS HUMAN's fights are recorded, a "
                "person's or an agent's. options.ini."),
+        Switch("CPU RULES", CpuRules,
+               [] {
+                   SetCpuRules(!CpuRules());
+                   Save();
+                   LogInfo("options", "CPU RULES %s", CpuRules() ? "on" : "off");
+               },
+               nullptr,
+               "ARCADE and VS CPU use rule-based spacing and defence. Turn on CPU COMBO "
+               "to use the character's combo library on hit."),
         Coming("LANGUAGE", "JAPANESE", "The game's text in another language: to come."),
         Coming("RESOLUTION", "640 X 480",
                "The picture's size: to come (the window scales it now; Alt+Enter, F11: full "
@@ -465,8 +477,9 @@ void InitOptions()
     g_options.pages = Pages;
     g_options.shown = Shown;
     g_options.update = Update;
-    LogInfo("options", "options.ini: CPU COMBO %s, RECORD CPU FIGHTS %s, EfzRevival's "
-                       "features %s (practice %s, replay %s, input display %s)",
+    LogInfo("options", "options.ini: CPU RULES %s, CPU COMBO %s, RECORD CPU FIGHTS %s, "
+                       "EfzRevival's features %s (practice %s, replay %s, input display %s)",
+            CpuRules() ? "on" : "off",
             CpuCombos() ? "on" : "off", g_set.cpuRecords ? "on" : "off",
             g_set.revival ? "on" : "off",
             g_set.practice ? "on" : "off", g_set.replay ? "on" : "off",

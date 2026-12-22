@@ -46,6 +46,7 @@
 #include "platform.h"
 #include "record.h"
 #include "agent/observe.h"
+#include "agent/neutral.h"
 #include "agent/policy.h"
 #include "agent/routes.h"
 #include "agent/mix.h"
@@ -228,7 +229,7 @@ const double kPatienceLocal = 40, kPatienceNet = 8, kPatienceAgain = 8;
 // route_confirm or delay may be fewer), the frames' idle time for its plan meanwhile;
 // and how long a frame waits for one not done then: hardly, the stutter would be the
 // person's.
-const int kCpuLead = 8;
+using agent::kCpuLead;
 const double kCpuPatience = 8;
 const int kArcade = 0, kArcadeScore = 2, kVsCpu = 3; // CGame::m_gameMode
 
@@ -263,6 +264,7 @@ struct Side {
     bool playing = false;    // this frame's input is the agent's
     int wait = 0;            // character select: frames before the next press
     // The game's CPU with combos: the side is the CPU's but for its combos.
+    std::unique_ptr<agent::Neutral> neutral;
     bool cpu = false;
     bool handed = false;    // the file has the side now (CPlayer::m_cpu off)
     bool cpuPlayed = false; // the CPU played the frame just run
@@ -765,7 +767,7 @@ void Cycle(int side, int step)
 // agent file of its character: the first by name in the `cpu` folder of the agents
 // folders (the save folder's before the game's), made by runs/human-ayu/league_combos.py
 // (a trained model with its character's combo library, as the agent's league plays). The
-// CPU plays as it always does: its neutral, guard, recoil guards and okizeme are its own.
+// CPU plays neutral itself, or through Neutral when CPU RULES is enabled.
 // While its opponent is in a hit reaction and not down, the side is the file's: its
 // player, which has watched the fight all along, plays the combo, planned from its routes
 // on copies of the fight (CPlayer::m_cpu off for those frames: the CPU's decisions stop
@@ -792,6 +794,9 @@ struct CpuFile {
 std::vector<CpuFile> g_cpuFiles;
 bool g_cpuCombos = false;   // the setting
 int g_cpuForced = -1;       // --cpu-combos: on (1) or off (0) for the run, whatever the setting
+bool g_cpuRules = false;
+int g_rulesForced = -1;
+uint32_t g_rulesSeed = 0;
 Side g_cpu[2];
 bool g_cpuDecided = false;  // this fight's CPU sides set up
 
@@ -881,10 +886,26 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
 {
     for (Side& s : g_cpu)
         s = Side();
-    if (!CpuCombosWanted() || g_netplay.active || RecordTasksRunning())
+    bool rules = g_rulesForced >= 0 ? g_rulesForced != 0 : g_cpuRules;
+    if ((!CpuCombosWanted() && !rules) || g_netplay.active || RecordTasksRunning())
         return;
     int mode = game->m_gameMode;
     if (mode != kArcade && mode != kArcadeScore && mode != kVsCpu)
+        return;
+    if (rules) {
+        for (int side = 0; side < 2; ++side) {
+            CPlayer* p = players[side];
+            CPlayer* q = players[1 - side];
+            if (!p || !p->m_cpu || !q)
+                continue;
+            int level = std::clamp((int)lround(p->m_cpuSkill), 1, 4);
+            g_cpu[side].neutral = std::make_unique<agent::Neutral>(
+                p->m_charId, q->m_charId, level, ++g_rulesSeed);
+            LogInfo("agent", "P%d (%s) rule-based neutral, level %d", side + 1,
+                    CharacterLabel(p->m_charId).c_str(), level);
+        }
+    }
+    if (!CpuCombosWanted())
         return;
     ScanCpu();
     for (int side = 0; side < 2; side++) {
@@ -917,7 +938,9 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         if (!s.player->Planning()) {
             LogWarn("agent", "%s: can't plan combos (it must decide every frame, see the game "
                              "late and see its own inputs)", e->path.c_str());
+            auto neutral = std::move(s.neutral);
             s = Side();
+            s.neutral = std::move(neutral);
             continue;
         }
         s.cpu = true;
@@ -932,6 +955,12 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
 void LogCpu(int side)
 {
     Side& s = g_cpu[side];
+    if (s.neutral) {
+        const auto& n = s.neutral->stats;
+        LogInfo("agent", "P%d rules in %d frames: %d dash attempts, %d anti-airs, %d punish "
+                         "attempts, %d recoil guards, %d reversal attempts",
+                side + 1, n.frames, n.dashes, n.antiAir, n.punishes, n.recoil, n.reversals);
+    }
     if (!s.cpu)
         return;
     std::string who = std::string(side ? "P2" : "P1") + ", the CPU,";
@@ -951,21 +980,35 @@ void CpuFrame(int side, CScene3* fight, CGame* game)
         return;
     // What the CPU pressed on the frame just run goes in the player's history, as the
     // game read it (forward and back: ToScreen turns the screen's into those too).
-    if (s.cpuPlayed)
+    if (s.player && s.cpuPlayed)
         s.player->Played(ToScreen(agent::ControlsRead(p), p->facing));
     if (fight->m_paused == 0) {
         bool live = game->m_intro == 0 && game->m_roundOver == 0;
-        bool down = q->pattern >= 0x60 && q->pattern <= 0x63; // wake-up, the knockdowns, lying
-        bool want = live && q->IsInHitstun() && !down;
-        if (want != s.handed) {
-            p->m_cpu = want ? 0 : 1;
-            s.handed = want;
-            s.handoffs += want;
+        bool want = live && agent::ComboWindow(q);
+        bool combo = want && s.cpu;
+        bool rules = live && !want && s.neutral;
+        s.handoffs += combo && !s.handed;
+        s.handed = combo;
+        p->m_cpu = combo || rules ? 0 : 1;
+        if (s.neutral) {
+            if (rules) {
+                int toward = q->x > p->x ? 1 : -1;
+                s.input = ToScreen(s.neutral->Step(agent::SeeExchange(p, q)), toward);
+                s.playing = true;
+            } else {
+                s.neutral->Reset();
+            }
         }
     }
-    s.input = FightInput(s, side);
-    s.playing = s.handed;
-    s.cpuPlayed = !s.handed;
+    // Keep the file's delayed observation and input history warm during neutral.
+    if (s.player) {
+        unsigned char comboInput = FightInput(s, side);
+        if (s.handed) {
+            s.input = comboInput;
+            s.playing = true;
+        }
+        s.cpuPlayed = !s.handed;
+    }
 }
 
 // --- Drawing, with SDL's 8x8 font over the 640x480 screen (as netplay's screens).
@@ -1000,6 +1043,8 @@ void InitAgents(const AgentOptions& options)
     g_on = true;
     g_fast = options.fast;
     g_cpuForced = options.cpuCombos;
+    g_rulesForced = options.cpuRules;
+    g_rulesSeed = options.seed;
     Scan();
     ScanCpu();
     LogInfo("agent", "%d agent(s) in the agents folders; the CPU's combos for %d character(s) in "
@@ -1085,7 +1130,7 @@ void AgentsFrame()
             g_cpuDecided = true;
         }
         for (int side = 0; side < 2 && fight->m_enter == 0 && fight->m_players[side]; side++) {
-            if (g_cpu[side].cpu)
+            if (g_cpu[side].cpu || g_cpu[side].neutral)
                 CpuFrame(side, fight, o.game);
         }
     }
@@ -1096,7 +1141,7 @@ void AgentInput(int player, unsigned char* input)
 {
     if (!g_on || player < 0 || player > 1)
         return;
-    if (g_cpu[player].playing) { // the CPU's side, handed to its file for a combo
+    if (g_cpu[player].playing) { // CPU rules or its combo file
         *input = g_cpu[player].input;
         return;
     }
@@ -1206,6 +1251,16 @@ void DrawAgents(SDL_Renderer* r)
 }
 
 // --- The game's CPU with combos
+
+void SetCpuRules(bool on)
+{
+    g_cpuRules = on;
+}
+
+bool CpuRules()
+{
+    return g_cpuRules;
+}
 
 void SetCpuCombos(bool on)
 {
