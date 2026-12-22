@@ -1724,6 +1724,104 @@ class NativeAsOpponent(unittest.TestCase):
             opp.close()
             twin.close()
 
+    def test_an_input_written_over_its_own_is_the_one_it_remembers(self):
+        """Where another hook writes the match's byte after the file's player chose its
+        own (the scripted advantages: an anti-air, a reversal), the player's input history
+        holds the byte that was sent: its bytes from then on are those of a player told
+        so step by step (NativeAgent.played), in training's matches; and an evaluation's
+        players are told the same way (NativePlayers.sent)."""
+        from efz_env.sb3 import EfzSB3VecEnv, mixture
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            export_agent(path, out, check=False)
+            opp = self.native_agent.NativeOpponent(out, deterministic=True, seed=4)
+            env = EfzSB3VecEnv(DATA, 1, opponent=mixture([opp], np.zeros(1, int)),
+                               chars=[('ayu', 'mai')], frame_skip=1, history=self.HISTORY,
+                               delay=self.DELAY, max_frames=0, seed=3)
+            opp.attach(env)
+            forced = {t: int(env.table.table[1 + t % 7]) for t in range(40, 120, 3)}
+            now = [0]
+
+            class Scripted:
+                order = 1
+
+                def __call__(self, bytes_):
+                    if now[0] in forced:
+                        bytes_[0] = forced[now[0]]
+            env.opponent_controls.append(Scripted())
+            told, played = [], opp.agents[0].played
+            opp.agents[0].played = lambda b: (told.append((now[0], b)), played(b))[1]
+            twin = NativeAgent(out, deterministic=True, seed=4)
+            rng = np.random.default_rng(1)
+            env.reset()
+            changed = 0
+            for t in range(300):
+                now[0] = t
+                o = env.env.obs[0, 1].copy()
+                want = twin.step(o[:OBS_DIM], o[2] == 0 and o[3] == 0)
+                if t in forced:
+                    changed += want != forced[t]
+                    want = forced[t]
+                    twin.played(want)
+                env.step_async(rng.integers(0, env.action_space.n, 1))
+                self.assertEqual(int(env._controls[0, 1]), want, t)
+                env.step_wait()
+            self.assertGreater(changed, 5)
+            self.assertEqual(told, [(t, b) for t, b in sorted(forced.items())
+                                    if (t, b) in told])
+            self.assertEqual(len(told), changed)
+            env.close()
+            opp.close()
+            twin.close()
+
+        class Recorder:
+            def played(self, byte):
+                told.append(byte)
+        players = self.native_agent.NativePlayers('(no file)')
+        players.agents = [Recorder(), Recorder()]
+        del told[:]
+        players.sent(1, np.uint8(0x21))
+        self.assertEqual(told, [0x21])
+
+    def test_the_whole_view_reaches_the_player(self):
+        """The file's player is given the game's whole view, the characters' own gauges
+        too, in training's matches and in an evaluation's: of a view cut to the 168 before
+        them an Ikumi's gauge reads empty, and a plan made on a copy of the game is then
+        never where the game is (her routes and okizeme dropped, and those of any file
+        that plays against her)."""
+        from efz_env import _native
+        from efz_env.sb3 import EfzSB3VecEnv, mixture
+        with tempfile.TemporaryDirectory() as folder:
+            path, _ = make_model(folder, history=self.HISTORY, delay=self.DELAY, seed=3)
+            out = os.path.join(folder, 'agent.efzagent')
+            export_agent(path, out, check=False)
+            opp = self.native_agent.NativeOpponent(out, deterministic=True, seed=4)
+            env = EfzSB3VecEnv(DATA, 1, opponent=mixture([opp], np.zeros(1, int)),
+                               chars=[('ayu', 'ikumi')], frame_skip=1, history=self.HISTORY,
+                               delay=self.DELAY, max_frames=0, seed=3)
+            opp.attach(env)
+            seen, step = [], opp.agents[0].step
+            opp.agents[0].step = lambda view, actionable: (seen.append(np.array(view)),
+                                                           step(view, actionable))[1]
+            env.reset()
+            want = env.env.obs[0, 1, :_native.OBS_DIM].copy()
+            env.step_async(np.zeros(1, np.int64))
+            env.step_wait()
+            np.testing.assert_array_equal(seen[0], want)
+            env.close()
+            opp.close()
+
+        class Recorder:
+            def step(self, view, actionable):
+                seen.append(np.array(view))
+                return 0
+        players = self.native_agent.NativePlayers('(no file)')
+        players.agents = [Recorder()]
+        row = np.arange(_native.OBS_DIM + 6 * self.HISTORY, dtype=np.float32)[None]
+        players.controls(row, 0)
+        np.testing.assert_array_equal(seen[-1], row[0, :_native.OBS_DIM])
+
 
 @unittest.skipUnless(DATA, 'the game data (EFZ_DATA)')
 class FromKeptMoments(unittest.TestCase):

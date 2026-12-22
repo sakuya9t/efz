@@ -15,9 +15,11 @@ In training the same file is an opponent (NativeOpponent: finetune.py --vs FILE.
 
 import numpy as np
 
+from efz_env import _native
 from efz_env.export import NativeAgent
 
 INTRO, ROUND_OVER = 2, 3
+VIEW = _native.OBS_DIM  # the game's view: the first numbers of an environment's row
 
 
 class NativePlayers:
@@ -56,11 +58,17 @@ class NativePlayers:
     def controls(self, obs, step):
         out = np.zeros(len(self.agents), np.uint8)
         for i, a in enumerate(self.agents):
-            out[i] = a.step(obs[i, :168], obs[i, INTRO] == 0 and obs[i, ROUND_OVER] == 0)
+            out[i] = a.step(obs[i, :VIEW], obs[i, INTRO] == 0 and obs[i, ROUND_OVER] == 0)
         return out
 
     def observe(self, inputs):
         pass
+
+    def sent(self, i, byte):
+        """Player i's control byte this step was another hand's (the scripted advantages'
+        input over its own, advantages.AdvantagedAgent): its input history holds the one
+        sent, as the game's player's does of an input it did not choose."""
+        self.agents[i].played(int(byte))
 
     def stats(self):
         """Its plans, all matches: the routes' and the okizeme's (NativeAgent.stats)."""
@@ -86,6 +94,18 @@ class NativePlayers:
         self.agents = []
 
 
+class _Sent:
+    """An opponent_controls hook that runs after all the others (efz_env.sb3: `order`;
+    the advantages' is 1)."""
+    order = 2
+
+    def __init__(self, hook):
+        self.hook = hook
+
+    def __call__(self, out):
+        self.hook(out)
+
+
 class NativeOpponent:
     """An agent file played by the game's own code as an EfzSB3VecEnv's opponent (player
     2): finetune.py --vs FILE.efzagent --vs-native. A member of sb3.mixture (its actions
@@ -104,6 +124,7 @@ class NativeOpponent:
         self.mine = self.venv = self.pool = None
         self.threads = max(1, int(threads))
         self.agents, self.total, self.matches, self.played = {}, {}, 0, {}
+        self.own = {}  # each match's byte as its player chose it this step
 
     def attach(self, venv):
         self.close()  # (the players of the environment before: it may be closed by now)
@@ -115,6 +136,7 @@ class NativeOpponent:
             a.attach(venv.env, i, 1, seed=self.seed + i)
             self.agents[i] = a
         venv.opponent_controls.append(self.controls)
+        venv.opponent_controls.append(_Sent(self.sent))
         if self.threads > 1 and self.pool is None:
             from concurrent.futures import ThreadPoolExecutor
             self.pool = ThreadPoolExecutor(self.threads)
@@ -136,12 +158,22 @@ class NativeOpponent:
         def one(item):
             i, a = item
             o = obs[i, 1]
-            out[i] = a.step(o[:168], o[INTRO] == 0 and o[ROUND_OVER] == 0)
+            out[i] = a.step(o[:VIEW], o[INTRO] == 0 and o[ROUND_OVER] == 0)
         if self.pool is None:
             for item in self.agents.items():
                 one(item)
         else:
             list(self.pool.map(one, self.agents.items()))
+        for i in self.agents:
+            self.own[i] = int(out[i])
+
+    def sent(self, out):
+        """After every other hook: where a match's byte is no longer its player's own
+        (the scripted advantages' input written over it, advantages.AdvantagedOpponent),
+        the player's input history holds the one sent."""
+        for i, a in self.agents.items():
+            if int(out[i]) != self.own.get(i, int(out[i])):
+                a.played(int(out[i]))
 
     def close(self):
         for a in self.agents.values():

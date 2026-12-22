@@ -259,7 +259,8 @@ THROW_UP = 12     # steps after its own rising in which a person profile's throw
 KEYS = ('rg', 'reversal', 'throw', 'damage', 'bait', 'patient', 'wake', 'jumpin', 'blind',
         'crouch', 'habits', 'adapt', 'wide', 'tech', 'techway', 'techsafe', 'techhit',
         'escape', 'low', 'weak', 'press', 'object', 'meaty', 'antiair', 'mash', 'gap',
-        'wbutton', 'wjump', 'sight', 'fuzzy')
+        'wbutton', 'wjump', 'sight', 'fuzzy', 'grab')
+GAME_SIDE = ('rg', 'damage')  # the game's part, not inputs: finetune.make_env's
 OBJECT_FAR = 160      # pixels: the agent this far, on the ground and in no move, is a chance for an object
 OBJECT_AGAIN = 45     # steps from such a chance to the next
 OBJECT_LATE = 10      # steps of its move that may be left when the agent rises
@@ -287,6 +288,11 @@ GAP_AFTER = 45        # gap: steps after a guard of its in which a gap in the ag
 GAP_ACTIVE = 3        # ... a move's steps after its start in which it is taken to be out
 GAP_PRESSES = 2       # ... its button this many times, every other step
 DASH_STOP = 0xb2      # tactics: the run's stop
+GRAB_SEEN = 90        # grab: steps the agent has been on the ground with no move, jump, run or walk forward of its own
+WALK_FORWARD = 0x1    # src/efz.h: walking forward
+GRAB_STEPS = 300      # ... its walk in at the longest
+GRAB_AGAIN = 90       # ... steps from a chance to the next
+GRAB_WATCH = 30       # ... steps after its throw's first press in which the agent thrown is looked for
 ANTIAIR_PROVE = 6     # tries of a move at a kind of jump before its record there is judged
 ANTIAIR_AGAIN = 40    # chances a move was left out for its record before half of the record is forgotten
 ANTIAIR_FALL = (2.0, 5.0)  # a kind of jump: the jumper falls under 2 pixels a step (the top), under 5, faster
@@ -319,7 +325,7 @@ SPAN = {name: (min(v), max(v)) for name, v in HABITS.items()}  # adapt's least a
 # weak's areas (areas.py's names for the opponent's skills) and their knobs, and the share
 # of the profile's value an area's knobs keep where it is drawn to be the weak one.
 WEAK_AREAS = {'okizeme': ('jumpin', 'bait', 'meaty'), 'okizeme defence': ('wake', 'blind'),
-              'anti-pressure': ('reversal', 'patient', 'throw', 'mash', 'gap'), 'pressure': ('press', 'object')}
+              'anti-pressure': ('reversal', 'patient', 'throw', 'mash', 'gap'), 'pressure': ('press', 'object', 'grab')}
 WEAK = 0.25
 
 
@@ -329,7 +335,7 @@ def parse(spec):
                jumpin=0.0, blind=0.0, crouch=CROUCH, habits=0.0, adapt=0.0, wide=1.0, tech=0.0,
                techway=0.0, techsafe=0.0, techhit=0.0, escape=0.0, low=0.0, weak=0.0, press=0.0,
                object=0.0, meaty=0.0, antiair=0.0, mash=0.0, gap=0.0, wbutton=0.0, wjump=0.0,
-               sight=0.0, fuzzy=0.0)
+               sight=0.0, fuzzy=0.0, grab=0.0)
     for part in filter(None, (spec or '').split(',')):
         k, v = part.split('=')
         if k not in out:
@@ -522,8 +528,10 @@ class Advantages:
                  patient=0.0, wake=0.0, jumpin=0.0, blind=0.0, crouch=CROUCH, habits=0.0,
                  adapt=0.0, wide=1.0, tech=0.0, techway=0.0, techsafe=0.0, techhit=0.0,
                  escape=0.0, low=0.0, weak=0.0, press=0.0, object=0.0, meaty=0.0,
-                 antiair=0.0, mash=0.0, gap=0.0, wbutton=0.0, wjump=0.0, sight=0.0, fuzzy=0.0):
+                 antiair=0.0, mash=0.0, gap=0.0, wbutton=0.0, wjump=0.0, sight=0.0, fuzzy=0.0,
+                 grab=0.0):
         self.wide, self.tech, self.escape = wide, tech, escape
+        self.grab = grab
         self.wbutton, self.wjump, self.sight, self.fuzzy = wbutton, wjump, int(sight), fuzzy
         self.mash, self.gap = mash, gap
         self.gap_moves = startups(learner) if gap > 0 else {}
@@ -544,7 +552,7 @@ class Advantages:
         self.base = dict(wake=wake, blind=blind, patient=patient, crouch=crouch, throw=throw,
                          reversal=reversal, jumpin=jumpin, bait=bait, press=press,
                          object=object, meaty=meaty, antiair=antiair, mash=mash,
-                         gap=gap)
+                         gap=gap, grab=grab)
         self.habits, self.adapt = habits, adapt
         if habits > 0 or adapt > 0:  # what a match may come to: the most of each, for what is loaded
             reversal, throw = max(reversal, max(HABITS['reversal'])), max(throw, max(HABITS['throw']))
@@ -622,7 +630,8 @@ class Advantages:
                            antiair_nothing=0, antiair_left_out=0,
                            mash_chances=0, mashes=0, mash_far=0, mash_hit=0, mash_hit_back=0,
                            mash_nothing=0, gap_chances=0, gaps=0, gap_hit=0, gap_hit_back=0,
-                           gap_nothing=0)
+                           gap_nothing=0, grab_chances=0, grabs=0, grab_throws=0,
+                           grab_landed=0, grab_missed=0, grab_hit_back=0, grab_let_go=0)
 
     def resize(self, n):
         self.tech_on, self.tech_step = np.zeros(n, bool), np.zeros(n, int)
@@ -707,6 +716,11 @@ class Advantages:
         self.meaty_from = np.zeros(n)         # the distance its way to the agent lying began at
         self.press_meaty = np.zeros(n, bool)  # the normal out is a meaty's, its outcome not seen yet
         self.press_raw = np.zeros(n, bool)  # the normal pressed is its way in's (from free), not a chain's
+        self.grab_held = np.zeros(n, int)   # grab: steps the agent has started nothing of its own
+        self.grab_mode = np.zeros(n, int)   # 1 on its walk in
+        self.grab_step = np.zeros(n, int)   # steps of that walk
+        self.grab_wait = np.zeros(n, int)   # steps until its next chance
+        self.grab_watch = np.zeros(n, int)  # steps left to see its throw land
 
     def learn(self, i, name, paid):
         """adapt: environment i's habit `name` after a choice of its kind paid, or cost."""
@@ -777,6 +791,8 @@ class Advantages:
         self.aa_drawn[i] = False
         self.aa_left[i].clear()
         self.press_at[i], self.press_had[i] = None, set()
+        self.grab_held[i] = self.grab_mode[i] = self.grab_step[i] = 0
+        self.grab_wait[i] = self.grab_watch[i] = 0
 
     def pick(self, v):
         """The fastest invincible move its gauges allow, as its input: the motion, then the
@@ -926,6 +942,10 @@ class Advantages:
                 out = got
         if self.object > 0:
             got = self.objecting(i, v, a, o, out is None)
+            if got is not None:
+                out = got
+        if self.grab > 0:
+            got = self.grabbing(i, v, a, o, rose, out is None)
             if got is not None:
                 out = got
         if self.press > 0 or self.meaty > 0:
@@ -1316,6 +1336,66 @@ class Advantages:
         self.queue[i] = seq[1:]
         return seq[0]
 
+    def grab_over(self, i):
+        self.grab_mode[i], self.grab_wait[i] = 0, GRAB_AGAIN
+        return None
+
+    def grabbing(self, i, v, a, o, rose, free_hand):
+        """grab: what a person does to a player who only guards. The agent on the ground
+        with no move, jump or run of its own and no step forward for GRAB_SEEN steps
+        (standing, crouching, walking back, guarding) is a chance: it walks in, through the
+        agent's guards, and throws from inside the throw's reach (forward + C, pressed
+        every other step while the agent can be thrown). It lets go when the agent starts a
+        move near it or leaves the ground, when it is hit itself, when another habit has
+        the step (a reversal's input, an anti-air), and after GRAB_STEPS. Its control on
+        this step, or None. free_hand: no other habit has this step."""
+        d = abs(float(v[DX])) * 640
+        grounded = v[OPP_AIRBORNE] < 0.5 and o not in DOWN and o not in THROWN and v[OPP_HITSTUN] < 0.5
+        if not grounded or o >= FIRST_OWN or o in (DASH, WALK_FORWARD):
+            self.grab_held[i] = 0
+        else:
+            self.grab_held[i] += 1
+        if self.grab_watch[i] > 0:  # its throw: the agent thrown, or not
+            self.grab_watch[i] -= 1
+            if o in THROWN:
+                self.counts['grab_landed'] += 1
+                self.grab_watch[i] = 0
+            elif self.grab_watch[i] == 0 or rose[1]:
+                self.counts['grab_missed'] += 1
+                self.grab_watch[i] = 0
+        if self.grab_wait[i] > 0:
+            self.grab_wait[i] -= 1
+        hurt = v[SELF_HITSTUN] > 0.5 or a in DOWN or a in THROWN
+        if self.grab_mode[i] == 0:
+            if not free_hand or self.grab_wait[i] > 0 or self.grab_held[i] < GRAB_SEEN \
+                    or hurt or a not in FREE or v[SELF_AIRBORNE] > 0.5:
+                return None
+            self.counts['grab_chances'] += 1
+            self.grab_wait[i] = GRAB_AGAIN
+            if self.rng.random() >= self.k['grab'][i]:
+                return None
+            self.counts['grabs'] += 1
+            self.grab_mode[i], self.grab_step[i] = 1, 0
+        self.grab_step[i] += 1
+        if hurt or o in THROWN:  # (thrown: its throw's own poses play on)
+            self.counts['grab_hit_back'] += bool(hurt)
+            return self.grab_over(i)
+        if not free_hand or not grounded or (o >= FIRST_OWN and d <= PRESS_CLEAR) \
+                or self.grab_step[i] > GRAB_STEPS or a not in FREE or v[SELF_AIRBORNE] > 0.5:
+            # (its throw pressed and itself in a move: the throw's, or the normal a miss gives)
+            self.counts['grab_let_go'] += not (self.grab_watch[i] > 0 and a not in FREE)
+            return self.grab_over(i)
+        if abs(v[DX]) < THROW_REACH and v[SELF_Y] >= 0 and v[OPP_Y] >= 0:
+            if v[OPP_GUARDING] > 0.5 or v[OPP_THROW_PROTECTED] > 0.5:
+                return (6, '')  # (in a guard's stun, or just out of one: not to be thrown yet)
+            if self.grab_step[i] % 2:
+                return (6, '')
+            if self.grab_watch[i] == 0:  # (counted and watched from its first press)
+                self.counts['grab_throws'] += 1
+                self.grab_watch[i] = GRAB_WATCH
+            return (6, 'C')
+        return (6, '')
+
     def press_over(self, i, wait, guard=False):
         self.press_mode[i], self.press_wait[i], self.press_guard[i] = 0, wait, guard
         self.press_meaty[i] = False
@@ -1590,7 +1670,7 @@ class AdvantagedOpponent:
                                 a.get('antiair', 0.0), a.get('mash', 0.0),
                                 a.get('gap', 0.0), a.get('wbutton', 0.0),
                                 a.get('wjump', 0.0), a.get('sight', 0.0),
-                                a.get('fuzzy', 0.0))
+                                a.get('fuzzy', 0.0), a.get('grab', 0.0))
         self.logic = logic(adv, seed)
         self.alt = logic(alt, seed + 7919) if alt is not None else None
         self.venv = None
@@ -1702,7 +1782,7 @@ class AdvantagedAgent:
                                 adv.get('antiair', 0.0), adv.get('mash', 0.0),
                                 adv.get('gap', 0.0), adv.get('wbutton', 0.0),
                                 adv.get('wjump', 0.0), adv.get('sight', 0.0),
-                                adv.get('fuzzy', 0.0))
+                                adv.get('fuzzy', 0.0), adv.get('grab', 0.0))
         self.env = self.side = None
 
     def __getattr__(self, name):  # the rest is the agent's
@@ -1726,8 +1806,13 @@ class AdvantagedAgent:
     def controls(self, obs, step):
         own = np.asarray(self.agent.controls(obs, step)).copy()
         now = self.env.obs[:, self.side]  # the game as it is, not as the agent sees it
+        # (an agent file's players keep their own input history: told the input sent,
+        # native_agent.NativePlayers.sent)
+        sent = getattr(self.agent, 'sent', None)
         for i in range(len(own)):
             o = self.logic.step(i, now[i])
             if o is not None:
                 own[i] = self.encode(*o)
+                if sent is not None:
+                    sent(i, own[i])
         return own
