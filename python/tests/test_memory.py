@@ -169,7 +169,7 @@ class InAnEnvironment(unittest.TestCase):
         env = EfzSB3VecEnv(DATA, n, opponent='cpu', chars=('ayu', 'mai'), frame_skip=1,
                            history=history, delay=delay, memory={'decay': 0.5}, sets=(2,),
                            max_frames=900, cpu_level=4, seed=5, num_threads=1)
-        base = 168 + env.history.size
+        base = env.env.obs_dim + env.history.size
         self.assertEqual(env.observation_space.shape, (base + SIZE,))
         mine = Memory(n, decay=0.5)
         rng = np.random.default_rng(1)

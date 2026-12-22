@@ -339,3 +339,39 @@ class Calm(VecEnvWrapper):
         self.prev = self._raw().copy()
         return obs, reward - (self.cost * pressed * defending).astype(reward.dtype), done, infos
 
+
+class Decided(VecEnvWrapper):
+    """A match cut short is decided (finetune.py --cut-result): the learner behind in rounds
+    at the cut, or level in rounds and behind in HP, loses it there, the one ahead wins it,
+    by the match's own reward (`reward`: 1); level in both, nothing. The cut is then the
+    match's end for the learner: the step after it has no value to stand in for the rest.
+    Why: the game has no round clock and a guarded hit leaves the last point of HP, so a
+    learner that guards everything an opponent has stays at 1 HP until the cut, and a cut
+    alone costs nothing (the Ikumi agent against the league's Kano: 48 of 228 matches,
+    docs/ikumi.md)."""
+
+    def __init__(self, venv, reward=1.0):
+        super().__init__(venv)
+        self.reward = reward
+
+    def reset(self):
+        return self.venv.reset()
+
+    def step_wait(self):
+        obs, reward, done, infos = self.venv.step_wait()
+        reward = reward.copy()
+        for i in np.flatnonzero(done):
+            if not infos[i].get('TimeLimit.truncated') or infos[i].get('moment') in ('limit', 'left'):
+                continue  # (--moments' matches end where the game goes on: nothing is decided)
+            end = self.venv.env.info[i]  # (the match as it ended; the learner is its player 1)
+            lead = (int(end['rounds_won'][0]) - int(end['rounds_won'][1]),
+                    int(end['hp'][0]) - int(end['hp'][1]))
+            won = np.sign(lead[0] or lead[1])
+            infos[i]['TimeLimit.truncated'] = False
+            infos[i]['decided'] = int(won)
+            if won:
+                reward[i] += won * self.reward
+                if 'episode' in infos[i]:
+                    infos[i]['episode']['r'] += float(won * self.reward)
+        return obs, reward, done, infos
+

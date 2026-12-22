@@ -46,6 +46,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), 'python'
 import numpy as np
 
 from efz_env import modules
+from efz_env.history import model_input
 from efz_env.modules import Module, ModularAgent, ModularOpponent, sampler
 from efz_env.sb3 import ModularLearner
 
@@ -400,8 +401,8 @@ class LiveRoutes(Module):
             if k < len(rest):
                 a = int(rest[k])
             else:
-                view = np.concatenate([seen[self.delay - k], hist.features()[0]])
-                a = int(self.sample(view[None, :self.agent.width])[0])
+                view = model_input(seen[self.delay - k], hist.features()[0], self.agent.width)
+                a = int(self.sample(view[None])[0])
             actions.append(a)
             hist.push(self.table.to_bytes(np.array([a])))
         self.key += 1

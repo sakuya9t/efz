@@ -13,6 +13,8 @@ namespace agent {
 
 namespace {
 
+const int kIkumiCharacter = 14; // (kCharacterNames)
+
 const char* const kGlobalNames[kGlobalFeatures] = {
     "frame",       // frames into the match / max_frames (or / 10000)
     "round",       // the round being played, from 1
@@ -63,6 +65,13 @@ const char* const kObjectNames[kObjectFeatures] = {
     "active", "x", "y", "vx", "vy", "can_hit",
 };
 
+const char* const kGaugeNames[kGaugeFeatures] = {
+    "char_gauge",  // the character's own gauge, 0-1: Ikumi's stocks (the pips and the part
+                   // filled to the next, / 8; 0 in her powered mode); 0 for the others
+    "char_mode",   // the time left of the mode the gauge buys, 0-1: Ikumi's powered mode
+                   // (the bar that replaces the pips, / 1260 frames); 0 outside it
+};
+
 const char* const kCharacterNames[kCharacters] = {
     "nanase", "ayu", "mai", "makoto", "akane", "mayu", "nagamori", "misaki", "shiori",
     "sayuri", "nayuki", "mio", "exnanase", "kaori", "ikumi", "mishio", "akiko", "nayukib",
@@ -93,6 +102,10 @@ Names::Names()
                 snprintf(g_names[n++], sizeof(g_names[0]), "%s_obj%d_%s", p ? "opp" : "self", k,
                          kObjectNames[i]);
         }
+    }
+    for (int p = 0; p < 2; p++) {
+        for (int i = 0; i < kGaugeFeatures; i++)
+            snprintf(g_names[n++], sizeof(g_names[0]), "%s_%s", p ? "opp" : "self", kGaugeNames[i]);
     }
 }
 
@@ -173,6 +186,20 @@ void WriteObjects(float* o, CPlayer* owner, CPlayer* viewer)
     }
 }
 
+// The player's own gauge, as its HUD draws it (CIkumi::DrawGauge: the pips and the part
+// of the next, or in her powered mode the time bar in their place).
+void WriteGauge(float* o, CPlayer* p)
+{
+    o[0] = o[1] = 0.0f;
+    if (p->m_charId == kIkumiCharacter) {
+        CIkumi* ikumi = (CIkumi*)p;
+        if (ikumi->m_modeTimer > 0)
+            o[1] = Clamp(ikumi->m_modeTimer / 1260.0, 0, 1);
+        else
+            o[0] = Clamp((ikumi->m_stocks + ikumi->m_stockCharge / 100.0) / 8.0, 0, 1);
+    }
+}
+
 } // namespace
 
 void WriteView(float* o, CScene3* fight, CGame* game, int v, int frame, int maxFrames)
@@ -194,6 +221,9 @@ void WriteView(float* o, CScene3* fight, CGame* game, int v, int frame, int maxF
     o += 2 * kPlayerFeatures;
     WriteObjects(o, self, self);
     WriteObjects(o + kObjects * kObjectFeatures, opp, self);
+    o += 2 * kObjects * kObjectFeatures;
+    WriteGauge(o, self);
+    WriteGauge(o + kGaugeFeatures, opp);
 }
 
 const char* ObservationName(int i)

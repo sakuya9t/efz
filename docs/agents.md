@@ -9,7 +9,7 @@ agent can go to anyone who has the game.
 |---|---|
 | `python/efz_env/export.py`, `python/examples/export_agent.py` | A pack (or a model.zip and its config.json) written as one agent file (`.efzagent`), checked against what it came from |
 | `python/examples/unpack_agent.py` (`export.py`'s `unpack_agent`) | An agent file back as a model.zip, its config.json and its combo library: to train it further or work on it |
-| `port/agent/observe.cpp` | The agent's view of a fight, 168 numbers: the training library's observation, one file for both |
+| `port/agent/observe.cpp` | The agent's view of a fight, 172 numbers (168 until the characters' own gauges were in it: a file made on those plays on): the training library's observation, one file for both |
 | `port/agent/policy.cpp` | The agent file read (its modules checked), its networks run, and an agent playing a side as `play.py` plays it |
 | `port/agent/routes.cpp` | Its combos from a library's routes, planned on copies of the fight as `play.py --assist` plans them |
 | `port/agent/play.cpp`, `port/agents.h` | The game's side: character select, the fight, the NET PLAY row, what the screen shows |
@@ -71,6 +71,7 @@ version, which its header lists (`modules=policy:1,routes:1,chooser:1`):
 | Module | What |
 |---|---|
 | `policy:1` | The actor of the model's policy (`efz_env.policy.EfzPolicy`'s features, embeddings and layers, or SB3's MlpPolicy), the 45 control bytes of its actions, the settings above |
+| `policy:2` | The same, of a model made on the view with the characters' own gauges: the key `view` (172). A file without it is `policy:1` and is played on the 168 numbers before them |
 | `routes:1` | The library's routes (each combo's inputs as actions, the move it starts from and the character it was landed on: no player names), how the planner takes them, and with replanning its pool: each route from its start and from each of its join points, in the planner's order |
 | `routes:2` | Adds one recorded contact position per route-pool entry. After replaying its blind inputs on a copy, the planner reserves `route_context_keep` entries in the previous order and fills the other slots with continuations recorded in similar positions. It still simulates at most `route_per_start` library entries. Retraining a model with `export_agent(..., parts_from=original)` preserves the recorded positions. |
 | `chooser:1` | The chooser's network (a copy of the agent's features and its head) |
@@ -390,6 +391,84 @@ A plan is at most 32 throws of at most 60 frames on copies. `tests.test_agents.
 CatchAsAirplan`: from the frame of a recovery the same view expected, the same frames of
 the recovery left and the same throw as `airplan.live_throw`, and plans made in a match.
 The log has a line a fight ("...'s catches").
+
+## Its reactions
+
+An agent file with the module `react:1` does three things a person does by sight, or by how
+the match has gone, that the trained play does not (`policy.h`'s `React`; docs/round37.md has
+what each was measured against). Each is a key of its own and off unless the file has it.
+
+    export_agent(model, out, parts_from=FILE,
+                 react=dict(recover=1, grab=1, high=react_high(framedata, names)))
+
+- **A standing guard by sight** (`react_high`: `character:move,move;...`). The moves that only
+  a standing guard stops, per character (`export.react_high`: `framedata.json`'s, those that
+  hit 12 frames or later; the jumping normals are left out, an attacker in the air is stood up
+  against already). When the agent sees the opponent in one of them on the ground, a guard of
+  its own play's (back or down-back, no button) is the standing one, and its rising's guard
+  (`rise:1`) stands. It sees the move `rise_sight` frames late (its delay unless that says
+  fewer), so a move that hits before then is not helped.
+- **Its air recoveries by how they have gone** (`react_recover`). A recovery has no
+  invulnerability and starts the attacker's damage scaling again; the fall it replaces ends in
+  a knockdown and the opponent's okizeme. Which costs less is the opponent's doing, so the
+  match counts both. A fall (the air hit reaction as the agent sees it) with the opponent
+  within `react_recover_near` pixels is drawn for once: with the probability
+  1 / (1 + exp((recovered − stopped) / `temperature`)) no button is pressed until it sees
+  itself out of the reaction. `recovered` is the mean HP swing over `window` steps of its own
+  to play (not hit, down, rising or thrown) after the
+  near recoveries it let out, `stopped` the same after the falls it did not recover from
+  (counted from the first frame it could have), each over a prior counting as `prior` falls:
+  `worth` for a recovery, `base` for a fall stopped, lower, so that it recovers as its play
+  does until the match says otherwise. A fall is followed until its window is over or the
+  next begins; one it is hit in before it has hit anything counts from then, as `caught` HP
+  lost at least, so that the next fall of the same loop is drawn for knowing it. The account
+  is kept from match to match, scaled by `decay`. Further away than `near` it recovers as its play
+  says.
+- **EX Nanase's grab guessed out of** (`react_grab`). While she holds the opponent the game
+  reads its first press (on the hold's third sprite frame): C escapes her A follow-up, B her B
+  follow-up, and each follow-up that has one after it reads a first press again the same way
+  (`src/exnanase_states.cpp`). Seeing the hold or such a follow-up, the agent guesses for that
+  state anew: one of the two buttons, four presses every other frame and then nothing, so that
+  the next state's first press is the next guess's. B with the share of her B choices after
+  that state it has seen (one of each counted before any; an escape counts as the choice its
+  button answers; kept from match to match at 0.7). It sees each state `delay` frames in; a
+  press of its own play's before that is the one the game reads.
+
+`tests.test_agents.Reactions`: the guard, the account and the grab on what an agent sees. The
+log has a line a fight ("...'s reactions"), and `NativeAgent.stats()` the same counts
+(`react_*`). `runs/human-ayu/tape37.py` plays each reaction from the moments of a session's
+records that it answers.
+
+## Its way in
+
+An agent file with the module `approach:1` walks in on the characters it names, where the
+trained play stands at range in guard and loses on chip (`policy.h`'s `Approach`;
+docs/ikumi.md has what it was measured against: Ikumi against the league's Kano).
+
+    export_agent(model, out, parts_from=FILE,
+                 approach=dict(against={kano: [0x103, 0x100]}, range=200.0))
+
+- **Against** (`approach_against`: `character:move,move;character`). The opponent's
+  characters it is on against, each with its moves that send shots. Against any other
+  character the file plays as it does without the module.
+- **The walk.** Free on the ground `approach_far` pixels or more from an opponent seen in no
+  hit reaction, it holds forward. It holds a guard (standing; crouching with
+  `approach_crouch`) while a shot it sees should be within `approach_guard` pixels of it by
+  now (its place in the late view carried on by its speed, less its own steps since), and while the
+  opponent is seen in one of the moves named within `approach_range` pixels: a shot let go
+  in front of it covers most of the way in the frames before it is seen, the move that
+  sends it is seen from its start. Within `approach_reach` pixels it presses down + B three
+  times and its own play goes on. A hit on it, its own hit seen, a jump, a round's end or
+  `approach_until` steps end the walk; the next begins `approach_rest` steps later at the
+  soonest.
+- **What it reads.** The opponent, its shots and the agent's own hit as the agent sees
+  them (`delay` steps late: the three presses are played out whether the first has hit or
+  not); its own place, and whether it is free to act, from the game as it is.
+
+`tests.test_agents.WayIn`: the walk, both guards, the press. The log has a line a fight
+("...'s way in"), and `NativeAgent.stats()` the same counts (`approach_*`).
+`runs/human-ayu/ikumi_file.py` puts it in Ikumi's file against Kano (`--approach` for other
+characters, `--no approach` for none).
 
 ## Over the network
 

@@ -459,6 +459,33 @@ void LogRising(const char* who, const Side& s)
             s.player->RiseChance());
 }
 
+// What an agent's reactions did, for the log.
+void LogReacts(const char* who, const Side& s)
+{
+    if (!s.player || !s.policy || !s.policy->react.on)
+        return;
+    const agent::ReactStats& r = s.player->Reacts();
+    LogInfo("agent", "%s's reactions: %d falls near the opponent: %d not recovered from, %d "
+                     "recoveries followed (hit first after %d), %d falls not recovered from "
+                     "followed, the next fall held with %.0f%% (the account: %.0f HP a "
+                     "recovery, %.0f a fall not recovered from); %d steps guarded standing "
+                     "against a move seen; %d of EX Nanase's grabs seen, %d escaped",
+            who, r.falls, r.fallsStopped, r.recoveries, r.recoveriesCaught, r.stops,
+            100 * s.player->RecoverStop(), s.player->RecoverWorth(0), s.player->RecoverWorth(1),
+            r.highSteps, r.grabs, r.grabEscapes);
+}
+
+// What an agent's way in did, for the log.
+void LogWays(const char* who, const Side& s)
+{
+    if (!s.player || !s.policy || !s.policy->approach.on)
+        return;
+    const agent::ApproachStats& w = s.player->Ways();
+    LogInfo("agent", "%s's way in: %d walks begun, %d came to the press, hit in %d; %d steps, "
+                     "%d of them guarded",
+            who, w.begun, w.pressed, w.hit, w.steps, w.guarded);
+}
+
 // What an agent's raw specials by their accounts did, for the log.
 void LogRisks(const char* who, const Side& s)
 {
@@ -483,6 +510,8 @@ void LogOkizeme(const char* who, const Side& s)
 {
     LogRising(who, s);
     LogRisks(who, s);
+    LogReacts(who, s);
+    LogWays(who, s);
     if (!s.player || !s.player->Mixing())
         return;
     LogPressure(who, s);
@@ -574,6 +603,16 @@ bool Choose(Side* s, const std::string& path, std::string* error, int player, bo
             combos += "; its rising guarded by sight when the attacker is on it";
         if (p->risk.on)
             combos += "; its raw specials let out or stopped by how each has paid in the match";
+        if (p->react.on) {
+            combos += "; its reactions:";
+            if (p->react.recover)
+                combos += " its air recoveries near the opponent by how they have gone,";
+            if (p->react.high)
+                combos += " a standing guard by sight against the moves that need one,";
+            if (p->react.grab)
+                combos += " EX Nanase's grab guessed out of,";
+            combos.pop_back();
+        }
         LogInfo("agent", "%s: \"%s\"%s, %s, format %d (%s), deciding every %d frame(s), %d "
                          "frames late, %d inputs of history; %s",
                 e.path.c_str(), p->name.c_str(),

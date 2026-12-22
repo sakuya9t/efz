@@ -5,6 +5,7 @@ recovery (advantages.py's tech), a corner held (evaluate.corner), a risky move's
 
 import os
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -627,6 +628,66 @@ class Corner(unittest.TestCase):
         x[:, 1] = 0.2                                 # midscreen all along: none
         self.assertEqual(evaluate.corner(c, x), [])
 
+    def test_the_players_own_ways_in_from_range(self):
+        """ways_in(): from far to near with the opponent holding its ground, what became of
+        it and how it was made; the opponent coming, a round's end between and an arrival in
+        a hit do not count."""
+        import evaluate
+        import tactics
+        T = 700
+        c = np.zeros((T, len(tactics.OBS)), np.float32)
+        c[:, 14], c[:, 15] = 1.0, 1.0
+        x = np.zeros((T, 2), np.float32)
+        x[:, 1] = 0.5
+
+        def walk(a, b, start, end, who=0):  # one side goes from `start` to `end` over steps a..b
+            x[a:b, who] = np.linspace(start, end, b - a)
+            x[b:, who] = end
+
+        walk(0, 100, -0.4, 0.3)                       # the player walks in, the opponent stands:
+        c[110:120, 5] = 1.0                           # and hits it (1)
+        walk(150, 160, 0.3, -0.4)                     # away again,
+        walk(200, 300, -0.4, 0.3)                     # in again: guarded (2)
+        c[310:320, 1] = 0x97
+        walk(350, 360, 0.3, -0.4)
+        walk(400, 440, -0.4, 0.3)                     # in through the air and hit there (3)
+        c[430:445, 6] = 1.0
+        c[450:460, 4] = 1.0
+        walk(480, 490, 0.3, -0.4)
+        walk(500, 560, 0.5, -0.2, who=1)              # then the opponent comes to it
+        walk(600, 610, -0.2, 0.5, who=1)
+        walk(620, 660, -0.4, 0.3)                     # and a last way in: nothing (4)
+        c[:, 18] = (x[:, 1] - x[:, 0]) * 320 / 640    # (0.9 apart is 288 px, 0.2 is 64)
+        n = dict(zip(evaluate.WAYS, evaluate.ways_in(c, x)))
+        self.assertEqual((n['own'], n['by air'], n['brought']), (4, 1, 1))
+        self.assertEqual((n['hit'], n['guarded'], n['hit back'], n['nothing']), (1, 1, 1, 1))
+        # How each was made: the first run, the second behind the player's object while the
+        # opponent (a Kano) charges, the last through the opponent's object into its move.
+        c[:, 11] = tactics.names().index('kano')
+        c[30:60, 0] = tactics.DASH
+        c[250:260, 19] = 1.0
+        c[245:255, 1] = tactics.CHARGE['kano'][0]
+        c[640:645, 27] = 1.0
+        c[650:670, 1] = tactics.FIRST_OWN + 5
+        how = evaluate.ways_in(c, x)[len(evaluate.WAYS):].reshape(-1, 2).astype(int).tolist()
+        self.assertEqual(dict(zip(evaluate.HOWS, how)), {
+            'by air': [1, 0], 'ran': [1, 1], 'behind an object': [1, 0],
+            'through its object': [1, 0], 'it in a move': [1, 0], 'it charging': [1, 0]})
+        c[50:60, 16] = 1.0                            # a round ends on the first way: not one
+        n = dict(zip(evaluate.WAYS, evaluate.ways_in(c, x)))
+        self.assertEqual((n['own'], n['hit']), (3, 0))
+        c[50:60, 16] = 0.0
+        c[60:100, 4] = 1.0                            # the player arrives in a hit: brought
+        n = dict(zip(evaluate.WAYS, evaluate.ways_in(c, x)))
+        self.assertEqual((n['own'], n['brought']), (3, 2))
+        e = evaluate.Events('ayu')
+        e.n['ways'] = evaluate.ways_in(c, x)
+        e.n['frames'] = 3840
+        got = e.report()['ways_in']
+        self.assertEqual((got['n'], got['brought_n'], got['per_min']), (3, 2, 3.0))
+        self.assertEqual(got['how']['behind an object'], dict(n=1, hit_n=0))
+        self.assertEqual(got['how']['ran'], dict(n=0, hit_n=0))
+
     def test_what_a_stay_is_made_of(self):
         """corner_hold(): the opponent's guard and hit steps, where the player stands, the
         player's moves, and the opponent's jumps there with what became of them."""
@@ -823,6 +884,87 @@ class Tech(unittest.TestCase):
         up[advantages.OPP_AIRBORNE] = 1.0
         self.assertIsNone(logic.step(0, up))                             # the agent in the air: no chance
         self.assertEqual(logic.counts['press_chances'], 0)
+
+    def test_grab_walks_in_on_an_agent_that_starts_nothing_and_throws(self):
+        """grab: after GRAB_SEEN steps with no move of the agent's it walks in, through a
+        guard's stun, and presses forward + C every other step inside the throw's reach."""
+        self.assertEqual(advantages.parse('grab=0.5')['grab'], 0.5)
+        logic = advantages.Advantages('mai', 1, grab=1.0)
+        logic.clear(0)
+        hold = advantages.HOLDING[1]
+        for _ in range(advantages.GRAB_SEEN - 1):
+            self.assertIsNone(logic.step(0, self.near(400, opp=hold)))   # not seen for long enough
+        self.assertEqual(logic.step(0, self.near(400, opp=hold)), (6, ''))
+        self.assertEqual(logic.step(0, self.near(200, opp=0x99)), (6, ''))  # she guards an object: on it goes
+        self.assertEqual(logic.step(0, self.near(20, opp=0x99)), (6, ''))   # in reach, in her guard's stun: not yet
+        got = [logic.step(0, self.near(20, opp=hold)) for _ in range(4)]
+        self.assertEqual(sorted(set(got)), [(6, ''), (6, 'C')])
+        self.assertNotEqual(got[0], got[1])                              # a fresh press every other step
+        self.assertEqual(logic.counts['grab_throws'], 1)
+        self.assertIsNone(logic.step(0, self.near(20, act=advantages.FIRST_OWN + 40, opp=hold)))  # its throw starts
+        thrown = self.near(20, act=advantages.FIRST_OWN + 40, opp=advantages.THROWN[0])
+        self.assertIsNone(logic.step(0, thrown))                         # thrown: the throw plays on
+        counts = logic.counts
+        self.assertEqual((counts['grab_chances'], counts['grabs'], counts['grab_throws'],
+                          counts['grab_landed'], counts['grab_let_go']), (1, 1, 1, 1, 0))
+
+    def test_grab_lets_go_and_is_nothing_at_zero(self):
+        go = lambda logic: [logic.step(0, self.near(400)) for _ in range(advantages.GRAB_SEEN)][-1]
+        logic = advantages.Advantages('mai', 1, grab=1.0)
+        logic.clear(0)
+        self.assertEqual(go(logic), (6, ''))
+        self.assertEqual(logic.step(0, self.near(300, opp=advantages.FIRST_OWN + 3)), (6, ''))  # her move, far: on
+        self.assertIsNone(logic.step(0, self.near(120, opp=advantages.FIRST_OWN + 3)))          # near: let go
+        self.assertEqual(logic.counts['grab_let_go'], 1)
+        got = [logic.step(0, self.near(120)) for _ in range(advantages.GRAB_SEEN)]
+        self.assertEqual((set(got[:-1]), got[-1]), ({None}, (6, '')))    # she started a move: seen anew
+        logic = advantages.Advantages('mai', 1, grab=1.0)
+        logic.clear(0)
+        self.assertEqual(go(logic), (6, ''))
+        hit = self.near(100)
+        hit[advantages.SELF_HITSTUN] = 1.0
+        self.assertIsNone(logic.step(0, hit))
+        self.assertEqual(logic.counts['grab_hit_back'], 1)
+        logic = advantages.Advantages('mai', 1, grab=1.0)
+        logic.clear(0)
+        up = self.near(400)
+        up[advantages.OPP_AIRBORNE] = 1.0
+        for _ in range(advantages.GRAB_SEEN - 5):
+            logic.step(0, self.near(400))
+        logic.step(0, up)                                                # a jump: counted from the start again
+        self.assertEqual({logic.step(0, self.near(400)) for _ in range(10)}, {None})
+        self.assertEqual(logic.counts['grab_chances'], 0)
+        logic = advantages.Advantages('mai', 1, grab=1.0)
+        logic.clear(0)
+        for _ in range(advantages.GRAB_SEEN + 30):                       # she walks forward: not waiting
+            self.assertIsNone(logic.step(0, self.near(400, opp=advantages.WALK_FORWARD)))
+        self.assertEqual(logic.counts['grab_chances'], 0)
+        logic = advantages.Advantages('mai', 1, grab=1.0)                # another habit's input on its walk
+        logic.clear(0)
+        self.assertEqual(go(logic), (6, ''))
+        logic.queue[0] = [(2, 'B'), (2, '')]
+        self.assertEqual(logic.step(0, self.near(300)), (2, 'B'))        # goes out as it is; the walk let go
+        self.assertEqual(logic.step(0, self.near(300)), (2, ''))
+        self.assertEqual((logic.grab_mode[0], logic.counts['grab_let_go']), (0, 1))
+        logic = advantages.Advantages('mai', 1, grab=1.0)                # in reach on a step with no press, then she jumps
+        logic.clear(0)
+        go(logic)
+        steps = [logic.step(0, self.near(20)) for _ in range(2)]
+        first = steps.index((6, ''))                                     # (whichever of the two has no C)
+        logic = advantages.Advantages('mai', 1, grab=1.0)
+        logic.clear(0)
+        go(logic)
+        for _ in range(first):
+            logic.step(0, self.near(300))
+        self.assertEqual(logic.step(0, self.near(20)), (6, ''))
+        up = self.near(20)
+        up[advantages.OPP_AIRBORNE] = 1.0
+        self.assertIsNone(logic.step(0, up))
+        self.assertEqual((logic.counts['grab_throws'], logic.counts['grab_missed']), (0, 0))  # no C was pressed
+        logic = advantages.Advantages('mai', 1)                          # none of it at zero
+        logic.clear(0)
+        self.assertIsNone(go(logic))
+        self.assertEqual(logic.counts['grab_chances'], 0)
 
     def test_a_guarded_normal_of_its_own_play_is_gone_on_from(self):
         logic = self.pressing()
@@ -1069,3 +1211,127 @@ class Tech(unittest.TestCase):
         logic = advantages.Advantages('mai', 1)
         logic.clear(0)
         self.assertIsNone(logic.step(0, self.view(0x3b, air=True)))
+
+
+@unittest.skipIf(MISSING or NO_FOCUS, f'needs runs/human-ayu and stable-baselines3: {MISSING or NO_FOCUS}')
+class CutDecided(unittest.TestCase):
+    """focus.Decided: a match cut short is lost by the learner behind in rounds, then HP."""
+
+    INFO = np.dtype([('hp', np.int16, 2), ('rounds_won', np.int8, 2)])
+
+    def env(self, ends):
+        """One match an entry of `ends`: (truncated, rounds, hp) as its last step leaves it."""
+        import gymnasium
+        from stable_baselines3.common.vec_env import VecEnv
+        info = np.zeros(len(ends), self.INFO)
+        for i, (_, rounds, hp) in enumerate(ends):
+            info[i] = (hp, rounds)
+
+        class Raw:
+            pass
+
+        class Ended(VecEnv):
+            def __init__(self):
+                box = gymnasium.spaces.Box(-1, 1, (3,), np.float32)
+                super().__init__(len(ends), box, gymnasium.spaces.Discrete(2))
+                self.env = Raw()
+                self.env.info = info
+                self.given = np.full(len(ends), -0.25, np.float32)
+
+            def step_wait(self):
+                infos = [{'TimeLimit.truncated': cut, 'episode': {'r': -0.25, 'l': 9, 't': 0.0}}
+                         for cut, _, _ in ends]
+                return (np.zeros((len(ends), 3), np.float32), self.given,
+                        np.ones(len(ends), bool), infos)
+
+            reset = step_async = close = lambda self, *a: None
+            get_attr = set_attr = env_method = env_is_wrapped = (
+                lambda self, *a, **k: [None] * len(ends))
+
+        return Ended()
+
+    def test_behind_loses_ahead_wins_level_neither(self):
+        ends = [(True, (0, 1), (9000, 100)),   # a round down, however much HP: lost
+                (True, (1, 1), (1, 6000)),     # level in rounds, at her last HP: lost
+                (True, (1, 0), (1, 9999)),     # a round up: won
+                (True, (0, 0), (5000, 4999)),  # level in rounds, ahead in HP: won
+                (True, (1, 1), (700, 700)),    # level in both: nothing, but over
+                (False, (0, 2), (0, 3000))]    # a match that ended itself: as it was
+        raw = self.env(ends)
+        _, reward, done, infos = focus.Decided(raw).step_wait()
+        np.testing.assert_allclose(reward, [-1.25, -1.25, 0.75, 0.75, -0.25, -0.25])
+        np.testing.assert_allclose(raw.given, -0.25)  # (the environment's own array untouched)
+        self.assertEqual([i.get('decided') for i in infos], [-1, -1, 1, 1, 0, None])
+        self.assertFalse(any(i['TimeLimit.truncated'] for i in infos))
+        self.assertAlmostEqual(infos[0]['episode']['r'], -1.25)
+        self.assertAlmostEqual(infos[4]['episode']['r'], -0.25)
+        self.assertTrue(done.all())
+
+
+try:
+    import finetune
+    NO_FINETUNE = None
+except Exception as e:  # pragma: no cover (stable-baselines3, torch, the game's data)
+    NO_FINETUNE = str(e)
+
+
+@unittest.skipIf(NO_FINETUNE, f'finetune.py: {NO_FINETUNE}')
+class ChunkMatches(unittest.TestCase):
+    """finetune.TrainLog's matches: ended, cut at the time limit, in play at the chunk's end."""
+
+    def test_ended_cut_and_dropped_with_their_steps(self):
+        log = finetune.TrainLog()
+        step = lambda dones, infos: (setattr(log, 'locals', dict(dones=np.array(dones), infos=infos)),
+                                     log._on_step())
+        for _ in range(4):
+            step([False, False, False], [{}, {}, {}])
+        step([True, False, False], [{'TimeLimit.truncated': False}, {}, {}])   # a knockout at 5
+        step([False, True, False], [{}, {'TimeLimit.truncated': True}, {}])    # a cut at 6
+        step([True, False, False], [{'decided': -1, 'TimeLimit.truncated': False}, {}, {}])  # decided, at 2
+        m = log.take()['matches']['all']
+        self.assertEqual((m['ended'], m['cut'], m['steps']), (3, 2, 5 + 6 + 2))
+        self.assertEqual((m['dropped'], m['dropped_steps']), (2, 1 + 7))  # (place 1 one step in, place 2 never ended)
+
+    def test_the_opponents_habit_counts_are_summed_and_taken(self):
+        a, b = advantages.Advantages('mai', 1, grab=1.0), advantages.Advantages('mai', 1, grab=1.0)
+        a.counts['grabs'], b.counts['grabs'], b.counts['grab_landed'] = 2, 3, 1
+        both = types.SimpleNamespace(logic=a, alt=b)   # an opponent's two profiles
+        plain = object()                               # an opponent without habits
+        self.assertEqual(finetune.take_habits([(both, 'mai'), (plain, 'ayu')]), dict(grabs=5, grab_landed=1))
+        self.assertEqual(finetune.take_habits([(both, 'mai')]), {})  # taken: counted from zero again
+
+    def test_a_profile_of_grab_alone_plays_through_the_habits(self):
+        self.assertTrue(finetune.plays_habits(advantages.parse('grab=1')))
+        self.assertTrue(finetune.plays_habits(advantages.parse('throw=0.5')))
+        self.assertFalse(finetune.plays_habits(advantages.parse('rg=0.3,damage=1.5')))
+        self.assertFalse(finetune.plays_habits(None))
+        args = types.SimpleNamespace(vs_rg=[], vs_reversal=[], vs_throw=[], vs_damage=[], vs_bait=[],
+                                     vs_patient=[], vs_wake=[], vs_jumpin=[], vs_habits=0.0, vs_adapt=0.0,
+                                     vs_habits_wide=1.0, vs_tech=0.0, vs_extra='grab=1')
+        self.assertTrue(finetune.plays_habits(finetune.vs_advantage(args, 0)))   # --vs-extra grab=1 alone
+        for alone in ('antiair=1', 'press=1', 'tech=1', 'escape=0.1', 'mash=0.15', 'gap=0.5', 'object=1',
+                      'meaty=1', 'wbutton=1', 'wjump=1'):  # each habit on its own
+            self.assertTrue(finetune.plays_habits(advantages.parse(alone)), alone)
+            args.vs_extra = alone
+            self.assertTrue(finetune.plays_habits(finetune.vs_advantage(args, 0)), alone)
+        args.vs_extra = None
+        self.assertFalse(finetune.plays_habits(finetune.vs_advantage(args, 0)))  # nothing asked
+        args.vs_tech = 1.0
+        self.assertTrue(finetune.plays_habits(finetune.vs_advantage(args, 0)))   # --vs-tech alone
+        args.vs_tech, args.vs_damage, args.vs_rg = 0.0, [2.0], [0.5]
+        self.assertFalse(finetune.plays_habits(finetune.vs_advantage(args, 0)))  # the game's part alone
+
+    def test_practice_trials_are_not_matches(self):
+        # Two matches' places, then two of --practice's trials: one trial ends (every trial's
+        # end says TimeLimit.truncated), one is in play at the chunk's end; neither counts.
+        log = finetune.TrainLog()
+        env = types.SimpleNamespace(opponent_chars=['kano', 'cpu'])
+        log.model = types.SimpleNamespace(get_env=lambda: env)
+        step = lambda dones, infos: (setattr(log, 'locals', dict(dones=np.array(dones), infos=infos)),
+                                     log._on_step())
+        step([False] * 4, [{}] * 4)
+        step([True, False, True, False], [{'TimeLimit.truncated': False}, {}, {'TimeLimit.truncated': True}, {}])
+        m = log.take()['matches']
+        self.assertEqual(sorted(m), ['cpu', 'kano'])
+        self.assertEqual((m['kano']['ended'], m['kano']['cut'], m['kano']['steps'], m['kano']['dropped']), (1, 0, 2, 0))
+        self.assertEqual((m['cpu']['ended'], m['cpu']['dropped'], m['cpu']['dropped_steps']), (0, 1, 2))

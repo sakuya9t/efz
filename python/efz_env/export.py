@@ -67,6 +67,7 @@ import zipfile
 import numpy as np
 
 from . import _native
+from .history import VIEW, VIEW_BEFORE, view_of
 from .actions import ActionTable
 from .agent import load_config
 
@@ -74,13 +75,16 @@ MAGIC = b'EFZAGENT'
 FORMAT = 2
 # The modules this exporter writes, each's version (port/agent/policy.h's kModules).
 MODULES = {'policy': 1, 'routes': 1, 'chooser': 1, 'okiplan': 1, 'pressplan': 1,
-           'airthrow': 1, 'rise': 1, 'risk': 1}
+           'airthrow': 1, 'rise': 1, 'risk': 1, 'react': 1, 'approach': 1}
 # A module's later version, written only for a file that uses what it added (so a file
 # without is one every game that plays the first version still loads): the keys that
 # make it so, version by version. okiplan:2: the riser's guard by sight, the bait's worth;
 # okiplan:3: a cornered riser's jump out; okiplan:4: the library's options re-timed to
 # touch as the riser gets up; pressplan:2: the guard by sight.
-LATER = {'routes': ((2, ('route_context_keep',)),),
+# policy:2: the view with the characters' own gauges (the key `view`, 172; a file without
+# it was made on the 168 before them).
+LATER = {'policy': ((2, ('view',)),),
+         'routes': ((2, ('route_context_keep',)),),
          'okiplan': ((2, ('oki_sight', 'oki_bait')), (3, ('oki_out',)), (4, ('oki_meaty', 'oki_touch', 'oki_walk', 'oki_lead', 'oki_ready'))),
          'pressplan': ((2, ('press_sight',)),)}
 
@@ -309,6 +313,48 @@ RISE_OPTIONS = dict(prior=2.0, meaty=0.56, low=0.3, high=0.6, near=0.0, fly=200.
 RISK_OPTIONS = dict(prior=4.0, temperature=75.0, window=180, look=10, look_down=50, decay=0.7,
                     ahead=0, jump_prior=6.0, jump_temperature=100.0, jump_window=130,
                     jump_near=400.0, jump_hold=0)
+
+
+# Its reactions (the game's module react:1, port/agent/policy.h's React), each on only where
+# its option is given: recover (1: its air recoveries near the opponent by how
+# they and the falls not recovered from have gone in the match; recover_near pixels,
+# recover_prior, recover_worth and recover_base (the two priors, HP), recover_temperature,
+# recover_window, recover_caught, recover_decay), high
+# ({character number: [the moves only a standing guard stops]}: guarded standing by sight;
+# react_high(): framedata.json's), grab (1: EX Nanase's command grab guessed out of).
+REACT_OPTIONS = dict(recover=0,
+                     recover_near=130.0, recover_prior=2.0, recover_worth=0.0,
+                     recover_base=-400.0, recover_temperature=200.0, recover_window=240,
+                     recover_caught=1500.0, recover_decay=0.7, grab=0)
+REACT_SLOWEST = 12  # steps: a move that hits sooner is not one to stand up against by sight
+
+
+def react_high(framedata, characters):
+    """REACT_OPTIONS' high from runs/human-ayu/framedata.json (framedata.py's guard: the
+    postures all of a move's attack frames allow) and the characters' names by number:
+    each character's own moves (not its objects', nor its jumping normals: an attacker in
+    the air is stood up against already) that only a standing guard stops and that hit
+    REACT_SLOWEST steps or later."""
+    with open(framedata) as f:
+        data = json.load(f)
+    out = {}
+    for c, name in enumerate(characters):
+        moves = sorted(int(k, 16) for k, m in data.get(name, {}).items()
+                       if m.get('guard') == 'high' and int(k, 16) < 0x190 and
+                       not 0xcf <= int(k, 16) <= 0xd7 and (m.get('startup') or 0) >= REACT_SLOWEST)
+        if moves:
+            out[c] = moves
+    return out
+
+
+# Its way in (the game's module approach:1, port/agent/policy.h's Approach): against
+# ({character number: [its moves that send shots]}) the characters it walks in on, and the
+# walk's settings: far (pixels: it begins from there or farther), guard (a guard while a
+# shot seen should be within that of it by now), range (... or while the opponent
+# is seen in one of the moves named within that), crouch (1: the guard crouching), reach
+# (down + B from within that), still, until and rest (steps).
+APPROACH_OPTIONS = dict(far=150.0, guard=75.0, reach=85.0, range=200.0, still=80.0,
+                        until=400, rest=60, crouch=0)
 
 
 def load_press(path):
@@ -712,10 +758,12 @@ def _carried(path, keep):
                 'chooser': ('chooser_', 'source.chooser'),
                 'okiplan': ('oki_', 'source.okizeme'),
                 'pressplan': ('press_', 'source.pressure'),
-                'airthrow': ('air_',), 'rise': ('rise_',), 'risk': ('risk_',)}
+                'airthrow': ('air_',), 'rise': ('rise_',), 'risk': ('risk_',),
+                'react': ('react_',), 'approach': ('approach_',)}
     named = {'okiplan': 'oki.', 'pressplan': 'press.'}  # (its tensors' prefix, where it
     #                                                      isn't the part's name)
-    for part in ('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk'):
+    for part in ('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk', 'react',
+                 'approach'):
         if part not in keep or part not in has:
             continue
         if part == 'chooser' and 'routes' not in modules:
@@ -743,14 +791,16 @@ def torch_log_probs(policy, views):
 def sample_views(width, n=256, seed=0):
     """Views for checking an export: noise, with actions (0-599) and characters (0-24)
     where EfzFeatures embeds them and inputs as an input history has them."""
+    from .history import FEATURES
     from .policy import OBS_DIM, OPP_ACTION, OPP_CHAR, SELF_ACTION, SELF_CHAR
     rng = np.random.default_rng(seed)
     v = rng.normal(size=(n, width)).astype(np.float32)
     for col, top in ((SELF_ACTION, 600), (OPP_ACTION, 600), (SELF_CHAR, 25), (OPP_CHAR, 25)):
         if col < width:
             v[:, col] = rng.integers(0, top, n)
-    if width > OBS_DIM:
-        v[:, OBS_DIM:] = rng.integers(-1, 2, (n, width - OBS_DIM))
+    if width > OBS_DIM:  # (the view's numbers: all of them, or those before the gauges)
+        view = OBS_DIM + (width - OBS_DIM) % FEATURES
+        v[:, view:] = rng.integers(-1, 2, (n, width - view))
     return v
 
 
@@ -785,9 +835,10 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
                  victims=None, replan=False, per_start=None, chooser=None,
                  margin=CHOOSER_MARGIN, version=None, sources=None, dropped=(), train=True,
                  optimizer=False, parts_from=None,
-                 keep=('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk'),
+                 keep=('routes', 'chooser', 'okiplan', 'pressplan', 'airthrow', 'rise', 'risk',
+                       'react', 'approach'),
                  ending=None, okiplan=None, pressplan=None, airthrow=None, rise=None,
-                 risk=None, confirm=None):
+                 risk=None, confirm=None, react=None, approach=None):
     """Writes model_path (a model.zip, with its config.json) as an agent file at out_path.
     name: what the game shows (default: the model's folder for avg.zip / model.zip, else
     its file name). character: the one it plays (a name or 0-24; default the first of
@@ -829,6 +880,11 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
     model = PPO.load(model_path, device='cpu')
     policy = model.policy
     width = int(model.observation_space.shape[0])
+    # The game's view it was made on: its settings' `view`, else as its width says.
+    view = int(cfg.get('view') or view_of(width))
+    BEFORE = VIEW_BEFORE
+    if view not in (VIEW, VIEW_BEFORE):
+        raise ValueError(f'{model_path}: a view of {view} numbers ({VIEW}, or {VIEW_BEFORE} before the gauges)')
     table = ActionTable().table  # as efz_env.agent.Agent plays it
     if model.action_space.n != len(table):
         raise ValueError(f'the model has {model.action_space.n} actions; the game plays '
@@ -861,7 +917,8 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
     features, feature_tensors, activation, layers, out = _actor(policy)
     from .policy import OPP_ACTION, OPP_CHAR, SELF_ACTION, SELF_CHAR, ACTIONS, CHARACTERS
     for part, given in (('okiplan', okiplan), ('pressplan', pressplan), ('airthrow', airthrow),
-                        ('rise', rise), ('risk', risk)):
+                        ('rise', rise), ('risk', risk), ('react', react),
+                        ('approach', approach)):
         if given is not None and part in carried[0]:
             raise ValueError(f"parts_from: that file's {part}, or a library given for it, not "
                              "both (keep says which of its parts)")
@@ -869,7 +926,8 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
                ['chooser'] * (chooser is not None) + carried[0] +
                ['okiplan'] * (okiplan is not None) + ['pressplan'] * (pressplan is not None) +
                ['airthrow'] * (airthrow is not None) + ['rise'] * (rise is not None) +
-               ['risk'] * (risk is not None))
+               ['risk'] * (risk is not None) + ['react'] * (react is not None) +
+               ['approach'] * (approach is not None))
     keys = {
         'modules': ','.join(f'{m}:{MODULES[m]}' for m in modules),
         'name': _one_line(name),
@@ -878,6 +936,7 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
         'history': int(cfg.get('history', 0)),
         'delay': int(cfg.get('delay', 0)),
         'width': width,
+        **({'view': view} if view != BEFORE else {}),
         'actions': len(table),
         'table': bytes(table).hex(),
         'features': features,
@@ -972,6 +1031,39 @@ def export_agent(model_path, out_path, name=None, character=None, check=True, li
         else:
             for k in [k for k in keys if k.startswith('risk_jump_')]:
                 del keys[k]
+    if react is not None:
+        if keys['frame_skip'] != 1 or keys['delay'] <= 0:
+            raise ValueError('react: an agent deciding every frame (frame_skip 1), with a delay')
+        react = dict(react)
+        high = react.pop('high', None)
+        unknown = sorted(set(react) - set(REACT_OPTIONS))
+        if unknown:
+            raise ValueError(f"react: no option {', '.join(unknown)} ({', '.join(REACT_OPTIONS)}, high)")
+        on = [k for k in ('recover', 'grab') if int(react.get(k, 0))]
+        for k, v in dict(REACT_OPTIONS, **react).items():  # (each part's settings where it is on)
+            if any(k == part or k.startswith(part + '_') for part in on):
+                keys[f'react_{k}'] = type(REACT_OPTIONS[k])(v)
+        if high:
+            keys['react_high'] = ';'.join(f"{int(c)}:{','.join(f'{int(m):#x}' for m in sorted(ms))}"
+                                          for c, ms in sorted(high.items()) if ms)
+        if not on and not high:
+            raise ValueError('react: none of recover, high, grab given')
+    if approach is not None:
+        if keys['frame_skip'] != 1 or keys['delay'] <= 0:
+            raise ValueError('approach: an agent deciding every frame (frame_skip 1), with a delay')
+        approach = dict(approach)
+        against = approach.pop('against', None)
+        unknown = sorted(set(approach) - set(APPROACH_OPTIONS))
+        if unknown:
+            raise ValueError(f"approach: no option {', '.join(unknown)} "
+                             f"({', '.join(APPROACH_OPTIONS)}, against)")
+        if not against:
+            raise ValueError('approach: against, the characters it walks in on')
+        keys['approach_against'] = ';'.join(
+            f"{int(c)}" + (':' + ','.join(f'{int(m):#x}' for m in sorted(ms)) if ms else '')
+            for c, ms in sorted(against.items()))
+        for k, v in dict(APPROACH_OPTIONS, **approach).items():
+            keys[f'approach_{k}'] = type(APPROACH_OPTIONS[k])(v)
     if carried[0]:
         if 'routes' in carried[0] and (keys['frame_skip'] != 1 or keys['delay'] <= 0 or
                                        keys['history'] <= 0):
@@ -1443,6 +1535,7 @@ def unpack_agent(path, out_dir, check=True):
     cfg = json.loads(keys['train.config']) if 'train.config' in keys else {}
     for k in ('frame_skip', 'history', 'delay'):
         cfg[k] = int(keys[k])
+    cfg['view'] = int(keys.get('view', VIEW_BEFORE))  # (the game's view it was made on)
     if 'chars' not in cfg:
         from .vec import character_names
         c, names = int(keys.get('character', -1)), character_names()
@@ -1583,7 +1676,7 @@ class NativeAgent:
         acts = np.ascontiguousarray(actions, np.int32)
         hist = np.ascontiguousarray(history, np.float32).reshape(-1)
         sh = np.ascontiguousarray(shares, np.float64)
-        views = None if seen is None else np.ascontiguousarray(seen, np.float32)
+        views = None if seen is None else self._views(seen)
         out = _native.OkiPlan()
         r = self._lib.efz_env_agent_oki_plan(self._h, env._h, int(index), int(side),
                                              acts.ctypes.data, len(acts), hist.ctypes.data,
@@ -1728,6 +1821,19 @@ class NativeAgent:
                             'risk_jumps_stopped', 'risk_jumps_let', 'risk_jumps_came',
                             'risk_jump_count', 'risk_jump_worth', 'risk_jump_chance'),
                            [int(x) for x in v]))
+        if hasattr(self._lib, 'efz_env_agent_react_stats'):  # its reactions (react:1)
+            v = (ctypes.c_int32 * 12)()
+            self._lib.efz_env_agent_react_stats(self._h, v)
+            out.update(zip(('react_falls', 'react_falls_stopped', 'react_recoveries', 'react_recoveries_caught',
+                            'react_high_steps', 'react_grabs', 'react_grab_escapes',
+                            'react_grab_b', 'react_recover_stop', 'react_recover_worth',
+                            'react_stops', 'react_stop_worth'),
+                           [int(x) for x in v]))
+        if hasattr(self._lib, 'efz_env_agent_approach_stats') and 'approach:' in self.modules:
+            v = (ctypes.c_int32 * 5)()  # its way in (approach:1)
+            self._lib.efz_env_agent_approach_stats(self._h, v)
+            out.update(zip(('approach_begun', 'approach_pressed', 'approach_hit',
+                            'approach_steps', 'approach_guarded'), [int(x) for x in v]))
         return out
 
     def risk_starts(self, env, index, side, action):
@@ -1745,7 +1851,7 @@ class NativeAgent:
         agent's), 1 forgets everything, 2 ends a match against the same opponent. Returns
         (the 12 counts, the answers' shares for `prior`)."""
         c, s = np.zeros(12, np.float32), np.zeros(5, np.float64)
-        v = None if view is None else np.ascontiguousarray(view, np.float32)
+        v = None if view is None else self._views(view)
         self._lib.efz_env_agent_counts(self._h, None if v is None else v.ctypes.data,
                                        int(mode), float(prior), c.ctypes.data, s.ctypes.data)
         return c, s
@@ -1768,9 +1874,18 @@ class NativeAgent:
         kept, older (reset() on a detached agent starts it afresh)."""
         self._lib.efz_env_agent_next_match(self._h)
 
+    @staticmethod
+    def _views(views):
+        """Views as the library takes them (_native.OBS_DIM numbers each): those of a
+        record made before the characters' gauges were in the view (168) with none."""
+        v = np.ascontiguousarray(views, np.float32)
+        if v.shape[-1] < _native.OBS_DIM:
+            v = np.concatenate([v, np.zeros(v.shape[:-1] + (_native.OBS_DIM - v.shape[-1],), np.float32)], axis=-1)
+        return np.ascontiguousarray(v)
+
     def step(self, view, actionable=True):
         """The frame's control byte for the player's view (obs_dim numbers)."""
-        v = np.ascontiguousarray(view, np.float32)
+        v = self._views(view)
         return int(self._lib.efz_env_agent_step(self._h, v.ctypes.data, int(bool(actionable)),
                                             int(self.deterministic)))
 

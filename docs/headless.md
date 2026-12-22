@@ -293,9 +293,9 @@ the CPU in the last), and a member that took the leader's weights after generati
 led generation 2.
 ### Observations
 
-Each player's view, 168 floats: 8 about the match, 32 about the viewer, 32 about the
-opponent, then the 8 objects (projectiles and the like) of each that are nearest the
-viewer, 6 floats each. `env.observation_names` names them (`self_hp`, `opp_x`,
+Each player's view, 172 floats: 8 about the match, 32 about the viewer, 32 about the
+opponent, the 8 objects (projectiles and the like) of each that are nearest the
+viewer, 6 floats each, then each player's own gauge, 2 floats. `env.observation_names` names them (`self_hp`, `opp_x`,
 `opp_obj0_vx`...).
 
 | Block | Features |
@@ -303,6 +303,17 @@ viewer, 6 floats each. `env.observation_names` names them (`self_hp`, `opp_x`,
 | Match | frames into the match / `max_frames` (or / 10000), round, intro running, a KO waiting for the next round, the opponent's x and y relative to the viewer's, the viewer's side, rounds to win |
 | Each player | HP / 9999, power gauge / 3000, RF gauge / 1000, RF gauge blue (the game's `m_rfBlue`: it filled and is being spent, drawn cyan on the HUD), guard gauge / 360, x ((x − 320) / 320), y / 240 (negative in the air), velocity / 20, facing, the action (pattern) number and its frame, in hitstun, guarding, dashing, hitstop, a super's freeze, invulnerable, unable to guard, armor, throw-protected, air-recovery wait, combo hits, proration, rounds won, air actions used, character number, the action is a move of the character's own, played by the CPU, Akiko's seal, the combo's damage, airborne |
 | Each object | active, x relative to the viewer, y, velocity, can still hit |
+| Each player's own gauge | what the character's own HUD gauge shows and no other number has: Ikumi's stocks (the pips and the part filled to the next, / 8: her specials are the stronger ones at 3 and at 6), and the time left of her powered mode (/ 1260 frames); 0 for the other characters |
+
+The gauges are the last four numbers (version 11 of the library); the 168 before them are
+where they were. A model or an agent file made on those 168 plays on. An agent file made on
+the 172 says so (the key `view`, module `policy:2`: a game from before refuses it); one
+without the key is played on its 168, its input history kept after the game's whole view
+(`port/agent/policy.cpp`). In Python a model's settings carry `view` (`bc.py` and
+`finetune.py` write it; none: 168): `efz_env.agent.Agent` cuts the view to it, and
+`efz_env.history`'s `model_input` and `as_model` put a model's input together from a view,
+or from an environment's rows, of either width (`efz_env.sb3.frozen` and the stacked
+opponents use the second).
 
 The action and character numbers are categorical, as numbers: a network does better
 with an embedding of them than with the numbers themselves.

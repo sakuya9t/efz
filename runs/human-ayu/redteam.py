@@ -39,7 +39,7 @@ import numpy as np
 
 from efz_env import ActionTable, EfzVecEnv
 from efz_env.actions import BACK, encode
-from efz_env.history import FEATURES, InputHistory
+from efz_env.history import FEATURES, InputHistory, model_input
 
 TABLE = ActionTable()
 COMBO_HITS, ACTION = 30, 18
@@ -191,7 +191,7 @@ class Planner:
                     delayed[1:] = delayed[:-1]
                     delayed[0] = now
                 now = delayed[-1]
-            view = np.concatenate([now, own_hist.features()[0]])[None, :self.width]
+            view = model_input(now, own_hist.features()[0], self.width)[None]
             if policy is not None:
                 own = int(np.asarray(policy(view))[0])
             else:
@@ -211,7 +211,7 @@ class Planner:
                     done[j] = True
                     over[j] = t
                 if track and (done[j] or t == longest - 1):
-                    ends[j] = np.concatenate([views[j, -1], feats[j]])[:self.width]
+                    ends[j] = model_input(views[j, -1], feats[j], self.width)
                     steps[j] = t + 1
             if self.ending:  # how each option leaves the victim, to a little after its end
                 act = np.round(obs[:n, side, OPP_ACTION]).astype(int)

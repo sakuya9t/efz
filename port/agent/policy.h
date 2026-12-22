@@ -91,6 +91,7 @@ struct Net {
     void Forward(const float* view, float* outputs) const;
 
     int width = 0;
+    int view = 0; // the view's numbers it was trained on (kObsDim, or kObsDimBefore)
     bool efzFeatures = false;
     bool tanh = false;
     // EfzFeatures
@@ -302,6 +303,105 @@ struct RiskStats {
     int jumps = 0, jumpsStopped = 0, jumpsLet = 0, jumpsCame = 0; // the same of its jumps (Risk::jump)
 };
 
+// Its reactions (format's react:1): three things a person does by sight, or by how the
+// match has gone, that its own play does not. Each is its own key; the file names those
+// it has.
+//
+// recover (react_recover): its air recoveries near the opponent, by how the two ways out
+// of a fall have gone in this match. A recovery has no invulnerability and starts the
+// opponent's damage scaling again: caught on its first frames it costs a new combo (the
+// tester's corner loop of 30 November: four recoveries, each caught 1 to 11 frames in,
+// 9576 HP), where the fall it replaces is a knockdown and the opponent's okizeme. Which
+// costs less is the opponent's doing, so both are counted: a fall (the air hit reaction
+// it sees itself in) with the opponent seen within recoverNear pixels is drawn for once,
+// and stopped (no button until it sees itself out of the reaction) with the probability
+// 1 / (1 + exp((recovered - stopped) / recoverTemperature)). recovered, stopped: the mean
+// HP swing (the opponent's HP lost less its own, as it sees them, over recoverWindow
+// steps that are its own to play: not in a hit reaction, down, rising or thrown) after the near recoveries it let out, from the recovery's first frame, and
+// after the falls it stopped, from the first frame it could have recovered on (untech
+// 0); each over a prior counting as recoverPrior falls, recoverWorth for a recovery and
+// recoverBase for a fall stopped (below it: its own play recovers, and is right to
+// against most). A fall is followed until its window is over or the next one's begins;
+// while it is, one it has been hit in before hitting anything counts already, as
+// recoverCaught HP lost at least (the loop's next fall is drawn for knowing it). A round
+// that ends in it ends it: the KO's frames are not the agent's to play, so the loser's
+// HP are counted whole when the next round's first frame shows who won. The account is
+// kept from match to match, scaled by recoverDecay.
+//
+// high (react_high: "character:move,move;..."): the opponent's moves that only a standing
+// guard stops, guarded standing by sight. Seen (as its rising's guard sees: Rise::sight
+// steps late) in one of them on the ground, a guard of its own play's (back or down-back
+// and no button) is the standing one, and its rising's guard stands (Rise's stood only
+// under an attacker in the air: the tester's "always hit by on-ground overheads", Ikumi's
+// 66C, Nagamori's 6B, Mishio's 623B, 19 to 23 frames each).
+//
+// grab (react_grab): EX Nanase's command grab, the one combo a press gets out of. While
+// she holds the opponent the game reads its first press (on the hold's sprite frame 2):
+// C escapes her A follow-up, B her B follow-up, and each follow-up that has one after it
+// reads a first press again the same way (src/exnanase_states.cpp). Seeing the hold or
+// such a follow-up, it guesses for that state anew: one of the two buttons, pressed
+// every other step a few times and then nothing (so that the next state's first press
+// is the next guess's), B with the share of her B choices after that state it has seen
+// in the match (one of each counted before any; an escape counts as the choice its
+// button answers).
+struct React {
+    bool on = false;
+    std::vector<int> plain;  // per action, the action of the same direction with no button
+    std::vector<int> byBits; // per control byte, its action (-1: none)
+    bool recover = false;
+    float recoverNear = 130, recoverPrior = 2, recoverWorth = 0, recoverBase = -400;
+    float recoverTemperature = 200, recoverDecay = 0.7f, recoverCaught = 1500;
+    int recoverWindow = 240;
+    bool high = false;
+    std::vector<std::vector<int>> highMoves; // per character number
+    int stand = -1;
+    bool grab = false;
+    int pressB = -1, pressC = -1, idle = -1;
+};
+
+// What its reactions did: falls near the opponent drawn for, stopped, the recoveries followed and of them those it was hit after
+// before it hit, the falls stopped that were followed; steps guarded standing against a
+// move seen; grabs seen, escaped.
+struct ReactStats {
+    int falls = 0, fallsStopped = 0, recoveries = 0, recoveriesCaught = 0, stops = 0;
+    int highSteps = 0;
+    int grabs = 0, grabEscapes = 0, grabB = 0;
+};
+
+// Its way in (format's approach:1): against the characters named (approach_against:
+// "character:move,move;character"), the ground between it and an opponent that keeps it
+// out with shots, walked. Its own play against such an opponent stands at range in guard
+// and loses on chip (docs/ikumi.md: the league's Kano, one match won of 156). From `far`
+// pixels or more, free on the ground on a step of its own play (no plan's inputs under
+// way) and the opponent seen in no hit reaction, it walks
+// forward; holds a guard (standing, or crouching with `crouch`) while a shot it sees
+// should be within `guard` pixels of it by now (its place in the late view carried on by
+// its speed, less the agent's own steps since; one standing still counts within `still`
+// pixels) or while the opponent
+// is seen in one of the moves named within `range` pixels: a shot let go in front of it
+// covers most of the way in the frames before it is seen, and the move that sends it is
+// seen from its start. Within `reach` pixels it presses down + B, three presses, and its
+// own play goes on; a hit on it, its own hit seen, a jump, a round's end or `until` steps
+// end the walk too, and the next begins `rest` steps later at the soonest. The opponent,
+// the shots and its own hit are read from what it sees (delay steps late): the three
+// presses are played out whether the first has hit or not. Its own place, and whether it
+// is free to act, are the game's as it is.
+struct Approach {
+    bool on = false;
+    std::vector<char> against;           // per character number
+    std::vector<std::vector<int>> moves; // per character number: the moves that send shots
+    float far = 150, guard = 75, reach = 85, range = 200, still = 80;
+    int until = 400, rest = 60;
+    bool crouch = false;
+    int forward = -1, back = -1, low = -1, down = -1, hit = -1; // the actions it plays
+};
+
+// What its way in did: walks begun, those that came to the press, those it was hit in,
+// and the steps played.
+struct ApproachStats {
+    int begun = 0, pressed = 0, hit = 0, steps = 0, guarded = 0;
+};
+
 // What its risings did: the knockdowns it saw, those the attacker was on, of them the
 // ones guarded through, the steps it held a guard for and of them the standing ones.
 struct RiseStats {
@@ -329,9 +429,12 @@ public:
     static bool Peek(const char* path, std::string* name, int* character, std::string* version,
                      std::string* error);
 
-    // The numbers the network takes: the player's view (kObsDim), then `history` steps
+    // The numbers the network takes: the player's view (kObsDim, the key `view`;
+    // kObsDimBefore for a file with none, made before the characters' gauges were in
+    // it: View()), then `history` steps
     // of its own inputs (6 each), cut to this many.
     int Width() const { return width_; }
+    int View() const { return view_; }
     int Actions() const { return (int)table.size(); }
     // The log-probability of each action (Actions() of them) for a view of Width().
     void LogProbs(const float* view, float* out) const;
@@ -354,6 +457,8 @@ public:
     Catch air;          // its catch of an air recovery (mix.h); off: none
     Rise rise;          // its own rising guarded by sight; off: none
     Risk risk;          // its raw specials by their accounts; off: none
+    React react;        // its reactions; off: none
+    Approach approach;  // its way in against the characters named; off: none
     int format = 0;
     std::string modules; // as "policy:1,routes:1"
     std::string version; // the version it was exported as (empty: none given)
@@ -361,6 +466,7 @@ public:
 
 private:
     int width_ = 0;
+    int view_ = 0;
     Net net_;
 };
 
@@ -636,6 +742,53 @@ private:
     void JumpSettle();
     int JumpAct(const float* view, int action);
     RiskStats risks_;
+
+    // Its reactions (React).
+    void ReactWatch();
+    void ReactRound();
+    void ReactLast();
+    int ReactAct(int action, bool own);
+    // The press `bits` played `wait` frames from now on the game as it is, the direction
+    // `hold` until then: 1 it touches the opponent, 0 it does not, -1 the agent is hit
+    // first or the press starts no move.
+    bool HighSeen(const float* v) const;
+    bool fallOn_ = false;     // it sees itself in an air hit reaction: drawn for,
+    bool fallStop_ = false;   // stopped,
+    bool fallNear_ = false;   // the opponent near,
+    bool fallFollowed_ = false; // stopped, and followed from where it could have recovered
+    bool recSeen_ = false;    // it sees itself in an air recovery
+    bool recOpen_ = false;    // a fall being followed: the way out of it (0 a recovery,
+    int recArm_ = 0;          // 1 stopped), its age, both HP at its start, hit first in it
+    int recAge_ = 0, recSteps_ = 0;
+    float recHp_ = 0, recOppHp_ = 0;
+    bool recCaught_ = false;
+    double recLost_ = 0;      // its own HP lost in it so far
+    double recCount_[2] = {0, 0}, recTotal_[2] = {0, 0}; // the account, by the way out
+    bool reacted_ = false;    // a view seen since the last match's end
+    int grabLevel_ = -1;      // the state of hers that reads a press it sees itself in (0 the
+                              // hold, 1-3 the follow-ups): the button it presses, the step
+    bool grabPressB_ = false;
+    int grabStep_ = 0;
+    int grabGuess_[4] = {-1, -1, -1, -1}; // this grab's guesses by state (1 B, 0 C, -1 none)
+    int grabLast_ = -1;       // the opponent's action it saw last
+    double grabA_[4] = {0, 0, 0, 0}, grabB_[4] = {0, 0, 0, 0}; // what she did after each, seen
+    int recQuiet_ = 0;        // steps after a round's end in which no fall is followed
+    ReactStats reacts_;
+
+    // Its way in (Approach).
+    int ApproachAct(const float* view, int action, bool own);
+    float ShotNear(const float* view) const;
+    bool wayOn_ = false; // a walk is on: its step, the step of its press (0: not yet)
+    int wayAt_ = 0, wayPress_ = 0, wayRest_ = 0;
+    ApproachStats ways_;
+
+public:
+    const ReactStats& Reacts() const { return reacts_; }
+    const ApproachStats& Ways() const { return ways_; }
+    // The probability the next fall near the opponent is not recovered from, and the
+    // account's mean of a way out (0 a recovery, 1 a fall stopped), in HP.
+    double RecoverStop() const;
+    double RecoverWorth(int arm) const;
 };
 
 } // namespace agent

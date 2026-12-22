@@ -57,7 +57,7 @@ sys.path.insert(0, HERE)
 
 from efz_env import ActionTable, modules
 from efz_env.actions import encode
-from efz_env.history import InputHistory, action_labels
+from efz_env.history import InputHistory, action_labels, model_input
 
 import okiplan
 import tactics
@@ -469,7 +469,7 @@ def live_throw(planner, state, side, hist, prev, seen, policy, rest=(), near=320
         if k < len(rest):
             a = int(rest[k])
         else:
-            x = np.concatenate([seen[delay - k], h.features()[0].reshape(-1)])[:planner.width]
+            x = model_input(seen[delay - k], h.features()[0].reshape(-1), planner.width)
             a = int(np.asarray(policy(x[None])).reshape(-1)[0])
         actions.append(a)
         controls[0, side], controls[0, 1 - side] = TABLE.table[a], encode(5)

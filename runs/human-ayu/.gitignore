@@ -53,6 +53,8 @@ eval/kanna/agent-league11-avg.*
 combo-net1[4-9]*/
 combo-chooser1[4-9]*/
 told-exp/
+# The Ikumi agent's runs, the same way: what they found is in docs/ikumi.md
+ikumi/agent/
 # The benchmark's results (bench.py: 64-match pairings with every match's numbers)
 bench/
 # Agent files are built from a model and its parts (export_agent.py, league_combos.py)

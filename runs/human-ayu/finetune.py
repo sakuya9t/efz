@@ -65,6 +65,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 
 from efz_env import ActionTable
+from efz_env._native import OBS_DIM as VIEW  # (the numbers of the game's view)
 from efz_env.sb3 import EfzSB3VecEnv, frozen, held, mixture
 
 import evaluate as ev
@@ -173,6 +174,10 @@ def parse():
     p.add_argument('--press-cost', type=float, default=0,
                    help="off the reward for each button the learner presses while hit or "
                         "guarding (focus.Calm; 0.002: 20 HP's worth)")
+    p.add_argument('--cut-result', action='store_true',
+                   help="a match cut at --minutes is decided by rounds, then HP: the match's "
+                        "reward for or against the learner, and no value after it "
+                        "(focus.Decided)")
     p.add_argument('--pfsp', type=float, default=0,
                    help='share out the --vs matches by (1 - the last evaluation\'s win) ** PFSP: '
                         'more against what it loses to (prioritized fictitious self-play; 0: evenly)')
@@ -216,6 +221,18 @@ def parse():
                    help='share of trials with resources drawn from the 12 groups')
     p.add_argument('--practice-pool', type=int, default=400, help='starts held at once')
     p.add_argument('--practice-limit', type=int, default=600, help='steps a trial lasts at most')
+    p.add_argument('--moments', nargs='*', default=[], metavar='CHAR:SHARE',
+                   help="matches begun from kept moments (moments.py): the --vs matches "
+                        "against CHAR are watched for both players standing free on the "
+                        "ground --moments-range apart and those moments kept; SHARE of "
+                        "those matches' environments then play from kept moments only, "
+                        "--moments-limit steps each")
+    p.add_argument('--moments-range', type=float, nargs=2, default=(80, 200),
+                   metavar=('NEAR', 'FAR'), help='pixels between the two')
+    p.add_argument('--moments-limit', type=int, default=600,
+                   help='steps a match from a moment lasts (0: to its end)')
+    p.add_argument('--moments-pool', type=int, default=300,
+                   help='moments held for a character (1.7 MB each)')
     p.add_argument('--assist', help="built-in combos (combo_support.ComboAssist): once the learner "
                                     "sees its hit, routes from this library (combo_library.py's) and "
                                     "its own play are tried on copies and the best played; those "
@@ -288,6 +305,9 @@ def parse():
     p.add_argument('--eval-old', type=int, default=1,
                    help='0: leave the curriculum agent (--old) out of the evaluations')
     p.add_argument('--ent-coef', type=float, default=0.005)
+    p.add_argument('--gamma', type=float, default=0.999,
+                   help="PPO's discount a step (0.999: what comes 1,000 steps later, 16 "
+                        "seconds, weighs 37%% of the same now)")
     p.add_argument('--torch-threads', type=int, default=8)
     p.add_argument('--vs-native', action='store_true',
                    help="a --vs opponent that is an agent file (.efzagent) is played by the "
@@ -355,6 +375,18 @@ def vs_advantage(args, j):
     return out
 
 
+def plays_habits(a):
+    """Whether advantages `a` (advantages.parse's keys, or None) hold anything of the
+    opponent's inputs: such an opponent plays through advantages.AdvantagedOpponent. All but
+    the game's part (advantages.GAME_SIDE: make_env's) counts, each habit on its own too."""
+    if not a:
+        return False
+    import advantages
+    none = advantages.parse('')
+    return any(a.get(k, none[k]) != none[k] for k in advantages.KEYS
+               if k not in advantages.GAME_SIDE)
+
+
 def told_width(args):
     if not args.tell:
         return 0
@@ -405,7 +437,7 @@ def widened(start, width, out, gain=1.0):
 
 def ppo_settings(args):
     return dict(learning_rate=args.lr, n_steps=args.n_steps, batch_size=8192, n_epochs=3,
-                gamma=0.999, gae_lambda=0.98, ent_coef=args.ent_coef, clip_range=0.1,
+                gamma=args.gamma, gae_lambda=0.98, ent_coef=args.ent_coef, clip_range=0.1,
                 vf_coef=0.5, max_grad_norm=0.5)
 
 
@@ -468,10 +500,11 @@ def vs_counts_shared(n, wins, power, chars, fixed):
     return counts
 
 
-def make_env(args, opponents, vs, seed, level, wins=None, pool=None):
+def make_env(args, opponents, vs, seed, level, wins=None, pool=None, kept=None):
     """opponents: the mirror ones (the learner's character); vs: [(opponent, char)];
     wins: the learner's last wins against each of vs (for --pfsp); pool: --practice's
-    starts (practice.StartPool), whose trials take the last --practice environments."""
+    starts (practice.StartPool), whose trials take the last --practice environments;
+    kept: --moments' (moments.Moments), played in a share of the --vs matches."""
     n = args.envs - args.practice
     n_mirror = len(opponents)
     n_cpu = int(round(n * args.cpu_share))
@@ -550,6 +583,13 @@ def make_env(args, opponents, vs, seed, level, wins=None, pool=None):
     if args.vs_adv_share < 1 and len(vs_envs):
         print(f'--vs-adv-share: {int(advantaged.sum())} of the {len(vs_envs)} --vs matches '
               'with the advantages', flush=True)
+    if kept is not None:
+        mine = set(int(i) for i in vs_envs)
+        drill = kept.attach(env, [chars[i][1] if i in mine else None for i in range(n)])
+        print('--moments:', ', '.join(
+            f"{sum(drill[i] for i in mine if chars[i][1] == c)} of the "
+            f"{sum(chars[i][1] == c for i in mine)} matches against {c} from kept moments "
+            f"({len(kept.pools[c])} held)" for c in kept.shares), flush=True)
     if args.assist:
         import combo_support
         env = combo_support.ComboAssist(env, ASSIST['planner'], ASSIST['policy'],
@@ -567,6 +607,9 @@ def make_env(args, opponents, vs, seed, level, wins=None, pool=None):
         if args.history <= 0:
             sys.exit('--press-cost: with --history (the presses are read from it)')
         env = focus.Calm(env, args.press_cost)
+    if args.cut_result:
+        import focus
+        env = focus.Decided(env)
     if args.practice:
         import practice
         from combo import ComboTrials
@@ -575,6 +618,7 @@ def make_env(args, opponents, vs, seed, level, wins=None, pool=None):
                              sample=pool.sample, reward_scale=args.practice_scale / 9999,
                              bootstrap=True)
         env = practice.Practice(env, trials, pool, harvest=~cpu_envs)
+    env.opponent_chars = [c[1] or 'cpu' for c in chars]  # (TrainLog's matches, by opponent)
     return env
 
 
@@ -658,12 +702,33 @@ class KLLog(BaseCallback):
         return True
 
 
+def take_habits(vs):
+    """The counts of the --vs opponents' habits (advantages.py) since they were last
+    taken, summed over the opponents and both profiles, the zeros left out."""
+    total = {}
+    for o, _ in vs:
+        for logic in (getattr(o, 'logic', None), getattr(o, 'alt', None)):
+            for k, n in (logic.take().items() if hasattr(logic, 'take') else ()):
+                if n:
+                    total[k] = total.get(k, 0) + int(n)
+    return total
+
+
+MOMENTS = ', from moments'  # TrainLog's matches begun from kept moments, after the character
+
+
 class TrainLog(BaseCallback):
     """A chunk's PPO numbers (SB3 records them in train() and finetune.py never printed
     them): the means over its updates of approx_kl, clip_fraction, entropy_loss,
     value_loss, explained_variance, learning_rate; and its drift, how far the weights went
     over the length of a random walk of its updates: |sum of steps| / sqrt(sum of |step|^2)
-    (1: as a random walk; more: a direction), with the mean cosine of consecutive steps."""
+    (1: as a random walk; more: a direction), with the mean cosine of consecutive steps.
+    And its matches, by the opponent's character (`matches`): how many ended, how many of
+    those at the time limit (--minutes), and how many were in play when the chunk ended,
+    which are dropped with the chunk's environments, with the steps of each kind: a chunk
+    shorter than her matches ends few of them (docs/ikumi.md). Only the matches' places:
+    --practice's trials come after them in the same arrays, and every trial's end says
+    TimeLimit.truncated."""
     KEYS = ('approx_kl', 'clip_fraction', 'entropy_loss', 'value_loss', 'explained_variance',
             'learning_rate', 'policy_gradient_loss')
 
@@ -672,6 +737,20 @@ class TrainLog(BaseCallback):
         self.sums, self.n = {}, 0
         self.first = self.last = self.prev_step = None
         self.sq, self.cos, self.steps = 0.0, [], 0
+        self.length, self.matches = None, {}
+
+    def _who(self):
+        return (getattr(self.training_env, 'opponent_chars', None)
+                if getattr(self, 'model', None) is not None else None)
+
+    def _match(self, i, who, moment=False):
+        """Place i's counts, or None where i is not a match's place (a practice trial's).
+        moment: those of its matches begun from kept moments (--moments), kept apart."""
+        if who is not None and i >= len(who):
+            return None
+        name = who[i] if who is not None else 'all'
+        return self.matches.setdefault(name + MOMENTS if moment else name,
+                                       dict(ended=0, cut=0, steps=0, dropped=0, dropped_steps=0))
 
     def _flat(self):
         return torch.cat([p.detach().reshape(-1) for p in self.model.policy.parameters()]).clone()
@@ -704,10 +783,36 @@ class TrainLog(BaseCallback):
         self._read()
 
     def _on_step(self):
+        dones = self.locals.get('dones')
+        if dones is None:
+            return True
+        if self.length is None:
+            self.length = np.zeros(len(dones), int)
+        self.length += 1
+        who = self._who()
+        for i in np.flatnonzero(dones):
+            info = self.locals['infos'][i]
+            m = self._match(i, who, info.get('moment') in ('end', 'limit'))
+            if m is not None and info.get('moment') == 'left':  # (a whole match, left for them)
+                m['dropped'] += 1
+                m['dropped_steps'] += int(self.length[i])
+            elif m is not None:
+                m['ended'] += 1
+                m['cut'] += bool(info.get('TimeLimit.truncated') or 'decided' in info)
+                m['steps'] += int(self.length[i])
+            self.length[i] = 0
         return True
 
     def take(self):
         out = {k: v / self.n for k, v in self.sums.items()} if self.n else {}
+        if self.length is not None:
+            who = self._who()
+            for i in np.flatnonzero(self.length):
+                m = self._match(i, who)
+                if m is not None:
+                    m['dropped'] += 1
+                    m['dropped_steps'] += int(self.length[i])
+            out['matches'] = self.matches
         if self.steps and self.sq > 0:
             out['updates'] = self.steps
             out['moved'] = float((self.last - self.first).norm())
@@ -778,6 +883,96 @@ def with_modules(me, specs, data):
     if 'train' not in MODULES:
         MODULES['train'] = learner_modules(specs, data, me)
     return modules.ModularAgent(me, MODULES['train'])
+
+
+NEXT = '.next.zip'  # a chunk's model.zip, avg.zip and best.zip until the chunk is recorded
+
+
+def save_whole(model, path):
+    """model.save, the file there only once it is whole (written beside it, then renamed)."""
+    with open(path + '.tmp', 'wb') as f:
+        model.save(f)
+    os.replace(path + '.tmp', path)
+
+
+def copy_whole(src, path):
+    import shutil
+    shutil.copyfile(src, path + '.tmp')
+    os.replace(path + '.tmp', path)
+
+
+def steps_of(path):
+    """A saved model's steps (SB3 keeps them as JSON in the zip's `data`); None if the
+    file is not a whole model."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return int(json.loads(z.read('data'))['num_timesteps'])
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError):
+        return None
+
+
+def settle_chunk(out, history):
+    """A chunk's model, mean and best (model.next.zip, avg.next.zip, best.next.zip) become
+    the run's model.zip, avg.zip and best.zip if the chunk is the last in the record (its
+    steps the model's), and are removed if it is not: the run was stopped before the
+    chunk's evaluation was written, and the chunk is trained again from the model before
+    it. Files a stop left half written (.tmp) are removed."""
+    names = ('best', 'avg', 'model')  # (the model last: while it is there, this is still to do)
+    for n in names:
+        if os.path.exists(os.path.join(out, n + NEXT + '.tmp')):
+            os.remove(os.path.join(out, n + NEXT + '.tmp'))
+    path = os.path.join(out, 'model' + NEXT)
+    there = os.path.exists(path)
+    recorded = there and steps_of(path) == history[-1]['steps']
+    for n in names:
+        new = os.path.join(out, n + NEXT)
+        if not os.path.exists(new):
+            continue
+        if recorded:
+            os.replace(new, os.path.join(out, n + '.zip'))
+        else:
+            os.remove(new)
+    if there and not recorded:
+        print(f"{out}: a chunk's evaluation was not finished; the chunk is trained again",
+              flush=True)
+
+
+def repair_run(out, history, mean_of):
+    """A run whose model.zip or avg.zip is not its record's last chunk (stopped inside an
+    evaluation by a finetune.py that wrote them before it): the mean of the last mean_of
+    chunks is made again from the chunks' own files, then the model put back from the last
+    one's. The model last, and both read at every start: a stop in between is seen again."""
+    model, mean = os.path.join(out, 'model.zip'), os.path.join(out, 'avg.zip')
+    last, n = history[-1]['steps'], len(history) - 1
+    if n < 1 or (steps_of(model) == last and (not mean_of or steps_of(mean) == last)):
+        return
+    chunk = lambda k: os.path.join(out, f'chunk{k:03d}.zip')
+    if steps_of(chunk(n)) != last:
+        raise SystemExit(f"{out}: model.zip is not the record's last chunk ({last} steps), "
+                         f"and {chunk(n)} is not either")
+    if mean_of:  # (the training's own recurrence, a chunk's model loaded at a time)
+        state = None
+        for j, k in enumerate(range(n - mean_of + 1, n + 1), 1):
+            base = PPO.load(chunk(k), device='cpu')
+            cur = {k_: v.detach().clone() for k_, v in base.policy.state_dict().items()}
+            state = cur if state is None else {
+                k_: state[k_] + (cur[k_] - state[k_]) / j if cur[k_].is_floating_point()
+                else cur[k_] for k_ in cur}
+        base.policy.load_state_dict(state)
+        save_whole(base, mean)
+    copy_whole(chunk(n), model)
+    print(f"{out}: model.zip was ahead of the record; put back to chunk {n}"
+          + (f', the mean of {mean_of} made again' if mean_of else ''), flush=True)
+
+
+def clear_staged(out):
+    """A run with no record yet: nothing staged by an earlier start of it is kept (a best
+    of a first chunk that was never recorded would be published with the next one)."""
+    for n in ('best', 'avg', 'model'):
+        for path in (os.path.join(out, n + NEXT), os.path.join(out, n + NEXT + '.tmp')):
+            if os.path.exists(path):
+                os.remove(path)
 
 
 def forget_plans(mods):
@@ -931,12 +1126,20 @@ def main():
         with open(state_path) as f:
             saved = json.load(f)
         history, level = saved['history'], saved['level']
-        start = os.path.join(args.out, 'model.zip')
-        print(f'continuing {args.out} after chunk {len(history)}', flush=True)
+        if len(history) > 1:
+            start = os.path.join(args.out, 'model.zip')
+            settle_chunk(args.out, history)
+            repair_run(args.out, history, saved.get('average_n', 0) if args.average else 0)
+            print(f'continuing {args.out} after chunk {len(history)}', flush=True)
+        else:  # (stopped inside its first chunk: the start's evaluation is kept, not played again)
+            clear_staged(args.out)
+            print(f"continuing {args.out} from its start, the start's evaluation kept", flush=True)
+    else:
+        clear_staged(args.out)
     settings = ppo_settings(args)
     seeds = lambda k: k + 1000 * args.seed  # chunk k's environments' seed
     with open(os.path.join(args.out, 'config.json'), 'w') as f:
-        json.dump(dict(frame_skip=1, history=args.history, delay=args.delay,
+        json.dump(dict(frame_skip=1, history=args.history, delay=args.delay, view=VIEW,
                        delay_most=args.delay_most, chars=[args.char, None],
                        vs=[[os.path.relpath(p, REPO), c] for p, c in given['vs']], vs_share=args.vs_share,
                        vs_char_share=args.vs_char_share,
@@ -951,6 +1154,7 @@ def main():
                        pfsp=args.pfsp, pfsp_window=args.pfsp_window, cpu_focus=args.cpu_focus,
                        focus=args.focus, focus_coef=args.focus_coef,
                        press_cost=args.press_cost,
+                       cut_result=args.cut_result,
                        prior=os.path.relpath(args.prior, REPO), prior_coef=args.prior_coef,
                        prior_down=args.prior_down,
                        team=[os.path.relpath(t, REPO) for t in given['team']],
@@ -962,6 +1166,8 @@ def main():
                        practice=args.practice, practice_starts=args.practice_starts,
                        practice_rich=args.practice_rich, practice_pool=args.practice_pool,
                        practice_limit=args.practice_limit, practice_scale=args.practice_scale,
+                       moments=args.moments, moments_range=list(args.moments_range),
+                       moments_limit=args.moments_limit, moments_pool=args.moments_pool,
                        level=args.level, ppo=settings, lr_end=args.lr_end, average=args.average,
                        seed=args.seed, cpu_share=args.cpu_share,
                        actions=[TABLE.describe(i) for i in range(len(TABLE))]), f, indent=1)
@@ -993,15 +1199,12 @@ def main():
     else:
         vs = [(their_player(p, args.seed + 1000 * j, args.vs_native_threads), c)
               for j, (p, c) in enumerate(args.vs)]
-    if (args.vs_reversal or args.vs_throw or args.vs_bait or args.vs_patient or args.vs_wake
-            or args.vs_jumpin or args.vs_profile2):  # their inputs' (advantages.py)
+    if vs:  # their inputs' advantages (advantages.py), where a profile holds any
         import advantages
-        inputs = lambda a: (a['reversal'] or a['throw'] or a['bait'] or a['patient'] or a['wake']
-                            or a['jumpin'])
         alt = advantages.parse(args.vs_profile2) if args.vs_profile2 else None
         vs = [(advantages.AdvantagedOpponent(o, c, vs_advantage(args, j), seed=seeds(j),
                                              learner=args.char, alt=alt)
-               if inputs(vs_advantage(args, j)) or (alt and inputs(alt)) else o, c)
+               if plays_habits(vs_advantage(args, j)) or plays_habits(alt) else o, c)
               for j, (o, c) in enumerate(vs)]
     if args.assist:
         import macros
@@ -1024,6 +1227,13 @@ def main():
             pool = practice.StartPool.people(args.data, args.practice_starts, replays,
                                              limit=args.practice_pool)
             print(f"practice: {len(pool.starts)} of people's starts {pool.kinds()}", flush=True)
+    kept = None
+    if args.moments:  # the run's: its pools are filled over the chunks
+        import moments
+        kept = moments.Moments({c: float(x) for c, x in (m.rsplit(':', 1) for m in args.moments)},
+                               near=args.moments_range[0], far=args.moments_range[1],
+                               limit=args.moments_limit, size=args.moments_pool,
+                               seed=seeds(len(history)))
     env = make_env(args, opponents(clone), vs, seeds(len(history)), level, pool=pool)
     if args.tell or args.memory:
         start = widened(start, env.observation_space.shape[0], args.out, args.widen_gain)
@@ -1061,9 +1271,13 @@ def main():
         print('before:', show(before), flush=True)
         worth = score(before, len(args.vs), cpu_hp) if args.vs else None
         if worth is not None:  # the start is the best so far
-            import shutil
-            shutil.copyfile(start, os.path.join(args.out, 'best.zip'))
+            copy_whole(start, os.path.join(args.out, 'best.zip'))
         history.append(dict(steps=0, level=level, score=worth, eval=before))
+        # (in the record at once: with 91 opponents it is 50 minutes of play, and a run
+        # stopped inside its first chunk would play it again)
+        with open(state_path + '.tmp', 'w') as f:
+            json.dump(dict(level=level, history=history, start_steps=t0, average_n=0), f, indent=1)
+        os.replace(state_path + '.tmp', state_path)
     while model.num_timesteps < args.budget:
         env.close()
         wins = recent_wins(history, len(vs), args.pfsp_window)
@@ -1073,7 +1287,7 @@ def main():
                 import redteam
                 ASSIST['value'] = redteam.critic(model)
         env = make_env(args, opponents(frozen(model)), vs, seeds(len(history) + 1), level, wins,
-                       pool)
+                       pool, kept)
         model.set_env(env)
         if pool is not None and pool.growing and len(pool.starts) < 48:
             n = practice.fill(pool, env.matches, model, mask=env.mask)
@@ -1084,10 +1298,13 @@ def main():
         callbacks = [KLLog(), train_log] + ([assist_cb] if assist_cb else [])
         model.learn(int(args.chunk), reset_num_timesteps=False, callback=callbacks)
         seconds = time.time() - t
+        # The chunk's model and mean are model.zip and avg.zip only once the chunk is in
+        # the run's record, after its evaluation (settle_chunk): a run stopped in between
+        # goes on from the last chunk recorded, weights, mean and count together.
         path = os.path.join(args.out, 'model.zip')
-        model.save(path)
-        model.save(os.path.join(args.out, f'chunk{len(history):03d}.zip'))
-        eval_path = path
+        save_whole(model, path[:-4] + NEXT)
+        save_whole(model, os.path.join(args.out, f'chunk{len(history):03d}.zip'))
+        eval_path = path[:-4] + NEXT
         if args.average:  # the running mean, with the learner's own weights put back after
             cur = {k: v.detach().clone() for k, v in model.policy.state_dict().items()}
             avg_n += 1
@@ -1095,14 +1312,15 @@ def main():
                 k: avg_state[k] + (cur[k] - avg_state[k]) / avg_n if cur[k].is_floating_point()
                 else cur[k] for k in cur}
             model.policy.load_state_dict(avg_state)
-            model.save(avg_path)
+            save_whole(model, avg_path[:-4] + NEXT)
             model.policy.load_state_dict(cur)
-            eval_path = avg_path
+            eval_path = avg_path[:-4] + NEXT
         due = len(history) % args.eval_every == 0 or model.num_timesteps >= args.budget
         played = None
         if args.module:  # the chunk's modules: the share of its steps each played, their plans
             played = dict(take_modules(MODULES['stack']),  # (before the evaluation plays them)
                           assisted=round(ASSIST.pop('assisted', 0) / max(1, ASSIST.pop('steps', 1)), 4))
+        habits = take_habits(vs)  # (the chunk's matches': before the evaluation)
         t_eval = time.time()
         release(*vs)  # (the chunk's own players of a file: not held through the evaluation)
         results = evaluate(args, eval_path, level) if due else None
@@ -1126,23 +1344,24 @@ def main():
         trials = None
         if pool is not None:  # the practice of the chunk, and the pool it drew from
             trials = dict(env.take_trials(), pool=len(pool.starts), kinds=pool.kinds())
+        from_moments = kept.take() if kept is not None else None  # the chunk's, and the pools
         if results and args.vs:  # the best evaluated so far (best.zip; the 64-match check is after)
             worth = score(results, len(args.vs), cpu_hp)
             best = max((h['score'] for h in history if h.get('score') is not None),
                        default=-1)  # (a chunk --eval-every left out has none)
-            if worth > best:
-                import shutil
-                shutil.copyfile(eval_path, os.path.join(args.out, 'best.zip'))
+            if worth > best:  # (best.zip with the chunk's record: settle_chunk)
+                copy_whole(eval_path, os.path.join(args.out, 'best' + NEXT))
                 print(f'best so far ({worth:.3f}): best.zip' +
                       (f' (the mean of {avg_n} chunks)' if args.average else ''), flush=True)
         else:
             worth = None
         history.append(dict(steps=model.num_timesteps, level=level, train_seconds=seconds,
                             eval_seconds=round(eval_seconds, 1), score=worth,
-                            prior_kl=model.policy.prior_kl, ppo=ppo,
+                            prior_kl=model.policy.prior_kl, ppo=ppo, vs_habits=habits,
                             average_n=avg_n if args.average else None,
                             ep_return=float(np.mean(returns)) if returns else None,
                             focus_per_min=focus_rate, practice=trials, assist=assist,
+                            moments=from_moments,
                             vs_assist=vs_plans, modules=played, eval=results))
         if args.focus == 'initiative':
             history[-1]['initiative'] = {k: focus[k] for k in ('wake_hit', 'wake_follow', 'pressure_follow')}
@@ -1168,6 +1387,25 @@ def main():
                   + ', '.join(f'{k} {v:.1%}' for k, v in played['played'].items()) + '); plans: '
                   + ', '.join(f"{k} {v.get('plans', 0)}" for k, v in played.items()
                               if isinstance(v, dict) and k != 'played'), flush=True)
+        if ppo.get('matches'):
+            tot = {k: sum(m[k] for c, m in ppo['matches'].items() if not c.endswith(MOMENTS))
+                   for k in ('ended', 'cut', 'steps', 'dropped', 'dropped_steps')}
+            print(f"  matches: {tot['ended']} ended ({tot['cut']} at the time limit), "
+                  f"{tot['dropped']} in play dropped at the chunk's end with "
+                  f"{tot['dropped_steps'] / max(1, tot['steps'] + tot['dropped_steps']):.0%} "
+                  'of its steps', flush=True)
+        for c, m in (from_moments or {}).items():
+            print(f"  moments against {c}: {m['played']} matches from them ({m['limit']} to the "
+                  f"limit, {m['won']} won, {m['lost']} lost), {m['steps']} steps, {m['dealt']} "
+                  f"HP dealt and {m['taken']} taken in one; {m['seen']} moments seen, "
+                  f"{m['kept']} kept, {m['pool']} held; {m['left']} whole matches left for them",
+                  flush=True)
+        if habits.get('grab_chances'):
+            print(f"  vs grab: {habits.get('grabs', 0)} walks in of {habits['grab_chances']} "
+                  f"chances, {habits.get('grab_throws', 0)} throws tried, "
+                  f"{habits.get('grab_landed', 0)} landed, hit on its way "
+                  f"{habits.get('grab_hit_back', 0)}, let go {habits.get('grab_let_go', 0)}",
+                  flush=True)
         for j, v in enumerate(vs_plans or []):
             if v.get('plans'):
                 print(f"  vs{j} assist: {v['plans']} plans, a route in {v['route']:.0%}, best "
@@ -1180,8 +1418,10 @@ def main():
         if results and results['cpu']['win'] >= args.promote and level < 4:
             level += 1
             print(f'promoted to level {level}', flush=True)
-        with open(state_path, 'w') as f:
+        with open(state_path + '.tmp', 'w') as f:
             json.dump(dict(level=level, history=history, start_steps=t0, average_n=avg_n), f, indent=1)
+        os.replace(state_path + '.tmp', state_path)
+        settle_chunk(args.out, history)
         if results and args.stop_win and args.vs and all(results[f'vs{j}']['win'] >= args.stop_win
                                              for j in range(len(args.vs))):
             print(f'beats every --vs opponent {args.stop_win:.0%} of the time: stopping', flush=True)

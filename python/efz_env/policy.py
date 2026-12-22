@@ -4,7 +4,7 @@ policy (people's play, cloned) while it learns by reinforcement.
     from efz_env.policy import EfzPolicy, policy_kwargs
     model = PPO(EfzPolicy, venv, policy_kwargs=policy_kwargs(history=96))
 
-EfzFeatures reads the observation (efz_env's 168 features, then any appended: the input
+EfzFeatures reads the observation (efz_env's features, 168 or more, then any appended: the input
 history of efz_env.history) as a network should take it:
 
 - the actions players are in (self_action, opp_action) are names, not quantities: each
@@ -37,7 +37,7 @@ from gymnasium import spaces
 from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
-OBS_DIM = 168
+OBS_DIM = 168  # the least a view has (the library's has 172 since its version 11: _native.OBS_DIM)
 SELF_ACTION, OPP_ACTION = 18, 50
 SELF_CHAR, OPP_CHAR = 34, 66
 SELF_COMBO_HITS = 30

@@ -208,6 +208,63 @@ def corner_hold(c, x):
     return n
 
 
+# ways_in(): the two come from WAY_FAR pixels apart or more to within WAY_NEAR in one round.
+# It is the player's own way in where the opponent came no more than WAY_HOLD of the
+# distance closed (it held its ground); what became of it is looked for WAY_AFTER steps.
+WAY_FAR, WAY_NEAR, WAY_HOLD, WAY_AFTER = 200, 90, 0.25, 45
+WAYS = ('own', 'by air', 'hit', 'guarded', 'hit back', 'nothing', 'brought')
+# How an own way in was made (any number of them at once), each followed in the counts by
+# those of them that came to the player's hit first: it arrived in the air; it ran (a dash
+# on the way); an object of its own was out on the way; one of the opponent's was; the
+# opponent was in a move of its own as it arrived; the opponent charged on the way
+# (tactics.CHARGE).
+HOWS = ('by air', 'ran', 'behind an object', 'through its object', 'it in a move', 'it charging')
+
+
+def ways_in(c, x):
+    """The times the two came from range to close (tactics.OBS's columns `c`, the positions
+    `x`: self_x, opp_x), as counts in WAYS' order. own: the player's own ways in (the
+    opponent held its ground, and the player did not arrive in a hit reaction); by air:
+    those of them it arrived in the air; then what became of its own: its hit first (a hit
+    reaction of the opponent's begins, or it arrived on one), its attack guarded first, the
+    player hit first, nothing in WAY_AFTER steps; brought: the other times (the opponent
+    came, or the player arrived hit). After WAYS' counts, two for each of HOWS: the own
+    ways in made that way, and those of them that came to the player's hit first."""
+    me, op = tactics.Side(c, 0), tactics.Side(c, 1)
+    live = (c[:, 16] == 0) & (c[:, 17] == 0)
+    dist = np.abs(c[:, 18]) * 640
+    n, T, t0 = np.zeros(len(WAYS) + 2 * len(HOWS)), len(c), None
+    charging = np.isin(op.act, list(op.charge_moves))
+    for t in np.flatnonzero(~live | (dist >= WAY_FAR) | (dist <= WAY_NEAR)):
+        if not live[t]:
+            t0 = None
+        elif dist[t] >= WAY_FAR:
+            t0 = t
+        elif t0 is not None and live[t0:t].all():
+            closed = abs(x[t0, 0] - x[t0, 1]) - abs(x[t, 0] - x[t, 1])
+            came = (x[t0, 1] - x[t, 1]) * np.sign(x[t0, 1] - x[t0, 0])  # toward where the player was
+            t0, far = None, t0
+            if closed <= 0 or came > WAY_HOLD * closed or me.hitstun[t]:
+                n[6] += 1
+                continue
+            n[0] += 1
+            n[1] += bool(me.air[t])
+            end = min(T, t + WAY_AFTER)
+            first = lambda m: int(np.argmax(m[t:end])) if m[t:end].any() else WAY_AFTER
+            hit, guarded, back = (0 if op.hitstun[t] else first(op.hit)), first(op.contact), first(me.hit)
+            soonest = min(hit, guarded, back)
+            n[5 if soonest == WAY_AFTER else 2 if hit == soonest else 4 if back == soonest else 3] += 1
+            won = soonest != WAY_AFTER and hit == soonest
+            hows = (me.air[t], (me.act[far:t + 1] == tactics.DASH).any(),
+                    (me.objects[far:t + 1] > 0).any(), (op.objects[far:t + 1] > 0).any(),
+                    op.act[t] >= tactics.FIRST_OWN and not op.hitstun[t], charging[far:t + 1].any())
+            for k, how in enumerate(hows):
+                if how:
+                    n[len(WAYS) + 2 * k] += 1
+                    n[len(WAYS) + 2 * k + 1] += won
+    return n
+
+
 def jumpins(c):
     """The opponent's airborne attacks that met the player on the ground and not in a move of
     its own (it could have guarded), from tactics.OBS's columns `c`: [[hit, guarded,
@@ -317,6 +374,13 @@ class Events:
         quarter of its HP, the player ahead), the share won, the seconds that took and
         the HP it cost;
     presses_where: its presses a second, and the share of the time, in each of WHERE;
+    ways_in: the player's own ways in from range (ways_in(): from WAY_FAR pixels apart to
+        within WAY_NEAR with the opponent holding its ground): how many a minute, the
+        share arrived at in the air, and the share that became its hit first, a guarded
+        attack, a hit on the player, nothing; brought_n: the times the opponent came;
+        how: how they were made (HOWS: by air, a run, behind an object of its own, through
+        one of the opponent's, the opponent in a move as it arrived, the opponent charging
+        on the way), each with its number and those that became its hit first;
     corner: the opponent held in a corner (corner(): within CORNER_IN of a wall, the
         player on the open side and near): stays a minute, their length in seconds (mean,
         median, 90th percentile), the share of the match spent so, the HP dealt and lost
@@ -356,6 +420,7 @@ class Events:
         self.n['corner_list'] = []  # corner()'s stays
         self.n['corner_steps'] = 0  # the live steps they are out of
         self.n['corner_hold'] = np.zeros(len(HOLD))  # corner_hold()'s
+        self.n['ways'] = np.zeros(len(WAYS) + 2 * len(HOWS))  # ways_in()'s
         self.n['combo_list'] = []  # each combo's (hits, damage, resource group)
         self.n['proration_left'] = []  # at the end of each of 3 hits or more
         self.n['hp_lost'] = 0.0
@@ -508,6 +573,8 @@ class Events:
                                           (cols[:, TACTICS + 17] == 0)).sum())
                 n['corner_hold'] = n['corner_hold'] + corner_hold(
                     cols[:, TACTICS:TACTICS + len(tactics.OBS)], cols[:, POSITIONS:POSITIONS + 2])
+                n['ways'] = n['ways'] + ways_in(
+                    cols[:, TACTICS:TACTICS + len(tactics.OBS)], cols[:, POSITIONS:POSITIONS + 2])
         # The guesses: a counter hit is a hit on an opponent in a move of its own.
         for g, acts in self.moves['guess'].items():
             for t in np.flatnonzero(enter & np.isin(a, acts)):
@@ -624,6 +691,17 @@ class Events:
                     air_moves=share(h['air moves'], h['moves']),
                     jumps=round(h['jumps'] / max(1, len(cl)), 2), jumps_n=int(h['jumps']),
                     jump={k: share(h[k], h['jumps']) for k in ways})
+        w = dict(zip(WAYS, (float(v) for v in n['ways'])))
+        if w['own'] or w['brought']:  # its own ways in a minute, and what became of them
+            out['ways_in'] = dict(
+                per_min=round(w['own'] * per_min, 2), n=int(w['own']), brought_n=int(w['brought']),
+                by_air=share(w['by air'], w['own']), hit_n=int(w['hit']),
+                **{k.replace(' ', '_'): share(w[k], w['own'])
+                   for k in ('hit', 'guarded', 'hit back', 'nothing')},
+                # how they were made (HOWS): their number, and those to the player's hit first
+                how={k: dict(n=int(n['ways'][len(WAYS) + 2 * i]),
+                             hit_n=int(n['ways'][len(WAYS) + 2 * i + 1]))
+                     for i, k in enumerate(HOWS)})
         ji = n['jumpin']
         if ji.sum():  # met a minute; from the front and crossing: how many, and how they ended
             out['jumpins'] = dict(per_min=round(float(ji[:, :3].sum() * per_min), 2), **{
@@ -979,6 +1057,12 @@ def main():
     p.add_argument('--deterministic', action='store_true')
     p.add_argument('--seed', type=int, default=7,
                    help="the matches' seed (finetune.py's evaluations play seed 7)")
+    p.add_argument('--player-seed', type=int,
+                   help="agent files' own draws (--p1-native, a P2 file): match i's players "
+                        "are seeded 20000 N + i (P1) and 20000 N + 10000 + i (P2), so runs "
+                        "with different N are independent of each other and the same N is the "
+                        "same draws for every candidate. Without it: i and 1 + i whatever "
+                        "--seed is, as before (--seed alone changes the game's draws)")
     p.add_argument('--p1-delay', type=int,
                    help="P1 sees the game this many steps late, instead of its config's")
     p.add_argument('--p2-delay', type=int,
@@ -1067,7 +1151,9 @@ def main():
         if args.p1_plan_budget:  # COST[,OWN]: the routes' plans as a machine with that much time
             parts = [int(x) for x in args.p1_plan_budget.split(',')]
             budget = (parts[0], not args.p1_plan_drop, parts[1] if len(parts) > 1 else 15)
-        p1 = native_agent.NativePlayers(args.p1, args.deterministic, budget=budget)
+        p1 = native_agent.NativePlayers(args.p1, args.deterministic, budget=budget,
+                                        seed=0 if args.player_seed is None
+                                        else 20000 * args.player_seed)
     else:
         p1 = make_agent(args.p1, args.deterministic, args.p1_delay)
     if sum(bool(x) for x in (args.p1_combo, args.p1_lookahead, args.p1_assist)) > 1:
@@ -1109,7 +1195,9 @@ def main():
             p1 = modules.ModularAgent(p1, more)
     if args.p2.endswith('.efzagent'):  # an agent file: the game's own code plays it
         import native_agent
-        p2 = native_agent.NativePlayers(args.p2, args.deterministic, seed=1)
+        p2 = native_agent.NativePlayers(args.p2, args.deterministic,
+                                        seed=1 if args.player_seed is None
+                                        else 20000 * args.player_seed + 10000)
     else:
         p2 = 'cpu' if args.p2 == 'cpu' else make_agent(args.p2, args.deterministic, args.p2_delay)
     if args.p2_advantage:

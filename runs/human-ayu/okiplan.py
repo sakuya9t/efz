@@ -72,7 +72,7 @@ sys.path.insert(0, HERE)
 
 from efz_env import ActionTable, EfzVecEnv, modules
 from efz_env.actions import encode
-from efz_env.history import InputHistory, action_labels
+from efz_env.history import InputHistory, action_labels, model_input
 from efz_env.memory import K, Memory
 
 import tactics
@@ -424,8 +424,8 @@ class OkiPlanner:
             if self.after == 'guard':  # (only the option that is its own play)
                 own = own & (length == 0)
             if own.any():
-                view = np.concatenate([views[own, -1], hists.features()[own].reshape(
-                    int(own.sum()), -1)], 1)[:, :self.width]
+                view = model_input(views[own, -1], hists.features()[own].reshape(
+                    int(own.sum()), -1), self.width)
                 mine[own] = np.asarray(policy(view)).reshape(-1)
             controls[:E, side] = TABLE.table[mine]
             controls[:E, 1 - side] = self.their_controls(t, lead, answer, side, schedule, logic)

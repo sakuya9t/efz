@@ -25,6 +25,41 @@ from .actions import A, BACK, DOWN, FORWARD, UP
 FEATURES = 6  # per step: forward-back, up-down, A, B, C, D pressed
 
 
+VIEW, VIEW_BEFORE = 172, 168  # the game's view, and the one before the characters' gauges
+
+
+def view_of(width):
+    """The view a model that takes `width` numbers was made on, where its settings do not
+    say (their `view`): the game's when the width is that and whole steps of input
+    history, else the 168 before the characters' gauges (every model made until round 37:
+    their widths are 168 and whole steps, or less than the view)."""
+    rest = width - VIEW
+    return VIEW if rest >= 0 and rest % FEATURES == 0 else VIEW_BEFORE
+
+
+def model_input(view, history, width, base=None):
+    """A model's input from the game's view (or views, a row each) and its input
+    history's features: the view it was made on (`base`: its settings' `view`, or
+    view_of(width)), then the history, cut to its width."""
+    view, history = np.asarray(view), np.asarray(history)
+    base = view_of(width) if base is None else base
+    return np.concatenate([view[..., :base], history], axis=-1)[..., :width]
+
+
+def as_model(obs, width, base=None):
+    """Rows of an environment's observation (the game's view, then whole steps of input
+    history) as a model of `width` numbers takes them: without the part of the view after
+    the one it was made on. Rows that are a model's already (model_input's: the view it
+    was made on, then whole steps of history) are left as they are, so a caller that has
+    put them together and one that has the environment's can share a predictor."""
+    obs = np.asarray(obs)
+    base = view_of(width) if base is None else base
+    rest = obs.shape[-1] - VIEW
+    if base < VIEW and rest >= 0 and rest % FEATURES == 0:  # (the environment's)
+        obs = np.concatenate([obs[..., :base], obs[..., VIEW:]], axis=-1)
+    return obs[..., :width]
+
+
 def input_features(controls, previous):
     """Control bytes, and the step's before -> (..., 6) float32."""
     c = np.asarray(controls, dtype=np.uint8)

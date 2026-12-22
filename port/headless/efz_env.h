@@ -37,7 +37,10 @@
 extern "C" {
 #endif
 
-#define EFZ_ENV_VERSION 10
+#define EFZ_ENV_VERSION 11
+/* The numbers of a player's view (efz_env_obs_dim): the 168 of the versions before 11,
+ * then each player's own gauge (2 each: port/agent/observe.h). */
+#define EFZ_ENV_OBS_DIM 172
 
 /* What a step does when a match ends (EfzEnvConfig.autoreset). */
 #define EFZ_AUTORESET_SAME_STEP 0 /* the next match starts in the same step: obs is its first
@@ -345,7 +348,7 @@ typedef struct EfzPlan {
     int32_t route[64];     /* a route (its index in the agent's), -2 the extra, -1 its own play */
     int32_t at[64];        /* the route's step it was joined at (0: from its start) */
     float dealt[64];       /* the most each dealt (HP) */
-    float expected[168];   /* the agent's view once it sees its hit, after `actions` */
+    float expected[EFZ_ENV_OBS_DIM];   /* the agent's view once it sees its hit, after `actions` */
     double ms;
 } EfzPlan;
 EFZ_ENV_API int32_t efz_env_agent_plan(EfzAgent* agent, EfzEnv* env, int32_t index,
@@ -388,7 +391,7 @@ typedef struct EfzOkiPlan {
     double ms;
     int32_t adv;           /* the pressure's: the frame advantage planned at */
     int32_t waited;        /* the pressure's: frames of guard before the follow-up */
-    float view[168];       /* the agent's view after `actions`, on the copy */
+    float view[EFZ_ENV_OBS_DIM];       /* the agent's view after `actions`, on the copy */
 } EfzOkiPlan;
 EFZ_ENV_API int32_t efz_env_agent_oki_plan(EfzAgent* agent, EfzEnv* env, int32_t index,
                                            int32_t side, const int32_t* actions, int32_t count,
@@ -425,6 +428,15 @@ EFZ_ENV_API int32_t efz_env_agent_throw_plan(EfzAgent* agent, EfzEnv* env, int32
 /* An attached agent's catches (16): asked, with a throw found, played, late, elsewhere,
  * none found, apart, frames on copies, milliseconds. */
 EFZ_ENV_API void efz_env_agent_air_stats(const EfzAgent* agent, int32_t* stats);
+/* Its reactions' (the module react:1), this match (12): falls near the opponent drawn
+ * for, stopped; recoveries followed, hit first after; steps guarded standing against a move seen; EX Nanase's grabs
+ * seen, escaped, answered with B; the probability the next fall near the opponent is not
+ * recovered from (x 1000), the account's mean of its recoveries (HP a recovery); the
+ * falls stopped that were followed, the account's mean of those (HP a fall). */
+EFZ_ENV_API void efz_env_agent_react_stats(const EfzAgent* agent, int32_t* stats);
+/* Its way in's (the module approach:1), this match (5): walks begun, those that came to
+ * the press, those it was hit in, the steps played and of them the ones guarded. */
+EFZ_ENV_API void efz_env_agent_approach_stats(const EfzAgent* agent, int32_t* stats);
 /* An attached agent's raw specials (12; the module risk:1): presses that would start a
  * move with an account, those stopped, let out, and of the ones let out the moves seen;
  * the same four of its jumps at the opponent (risk_jump), and the jump's account: the

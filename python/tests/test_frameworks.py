@@ -17,6 +17,7 @@ if not DATA or not os.path.isdir(DATA):
     raise unittest.SkipTest('no game data: set EFZ_DATA to an EFZ 4.02 install')
 
 from efz_env import EfzVecEnv
+from efz_env._native import OBS_DIM as OBS  # the numbers of a player's view
 
 
 def vec(n=2, **config):
@@ -414,8 +415,8 @@ class StableBaselines3(unittest.TestCase):
             raw.append(venv.step_wait()[0])
             live.append(venv.env.obs[:, 0].copy())
         for t in range(7):
-            np.testing.assert_array_equal(raw[t][:, :168], live[max(0, t - 3)])
-        np.testing.assert_array_equal(raw[1][:, 168:174], [[1, 0, 1, 0, 0, 0]] * 2)
+            np.testing.assert_array_equal(raw[t][:, :OBS], live[max(0, t - 3)])
+        np.testing.assert_array_equal(raw[1][:, OBS:OBS + 6], [[1, 0, 1, 0, 0, 0]] * 2)
         venv.close()
 
         # An opponent with a delay of its own (0 in the first match: the game as it is).
@@ -430,8 +431,8 @@ class StableBaselines3(unittest.TestCase):
             venv.step_wait()
             p2.append(venv.env.obs[:, 1].copy())
         for t, view in enumerate(seen):
-            np.testing.assert_array_equal(view[0, :168], p2[t][0])
-            np.testing.assert_array_equal(view[1, :168], p2[max(0, t - 3)][1])
+            np.testing.assert_array_equal(view[0, :OBS], p2[t][0])
+            np.testing.assert_array_equal(view[1, :OBS], p2[max(0, t - 3)][1])
         venv.close()
 
     def test_the_learner_with_modules(self):
@@ -496,7 +497,7 @@ class StableBaselines3(unittest.TestCase):
 
     def test_history_and_prior(self):
         # Observations with the input history; EfzPolicy pulled toward a prior; an
-        # opponent without history (the 168 features) among ones with.
+        # opponent without history (the view alone) among ones with.
         import torch
         from stable_baselines3 import PPO
         from efz_env.history import FEATURES
@@ -506,12 +507,12 @@ class StableBaselines3(unittest.TestCase):
                                         max_frames=20, num_threads=2), 64)
         venv = EfzSB3VecEnv(DATA, 2, opponent=frozen(plain), chars=('ayu', 'mai'),
                             max_frames=30, num_threads=2, history=4)
-        self.assertEqual(venv.observation_space.shape, (168 + 4 * FEATURES,))
+        self.assertEqual(venv.observation_space.shape, (OBS + 4 * FEATURES,))
         obs = venv.reset()
-        self.assertTrue((obs[:, 168:] == 0).all())
+        self.assertTrue((obs[:, OBS:] == 0).all())
         venv.step_async(np.full(2, venv.table.actions.index((6, 'A'))))
         obs, _, _, _ = venv.step_wait()
-        np.testing.assert_array_equal(obs[:, 168:168 + FEATURES], [[1, 0, 1, 0, 0, 0]] * 2)
+        np.testing.assert_array_equal(obs[:, OBS:OBS + FEATURES], [[1, 0, 1, 0, 0, 0]] * 2)
         kw = dict(n_steps=16, batch_size=32, n_epochs=1, verbose=0, device='cpu',
                   ent_coef=0.01, policy_kwargs=policy_kwargs(width=32))
         prior = PPO(EfzPolicy, venv, **kw)
@@ -629,7 +630,7 @@ class Human(unittest.TestCase):
             with np.load(os.path.join(folder, files[0].replace('.json', '.npz'))) as data:
                 t = len(data['controls'])
                 self.assertGreaterEqual(t, 200)
-                self.assertEqual(data['obs'].shape, (t, 2, 168))
+                self.assertEqual(data['obs'].shape, (t, 2, OBS))
                 # The human (player 2) starts facing left: screen left is forward.
                 self.assertEqual(int(data['human_screen'][0]) & 3, 2)
                 self.assertEqual(int(data['controls'][0, 1]) & 3, 1)

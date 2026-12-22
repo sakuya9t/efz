@@ -29,8 +29,9 @@ const int kOppCharacter = 66; // opp_character
 const struct {
     const char* name;
     int version;
-} kModules[] = {{"policy", 1}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
-               {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}};
+} kModules[] = {{"policy", 2}, {"routes", 2}, {"chooser", 1}, {"okiplan", 4},
+               {"pressplan", 2}, {"airthrow", 1}, {"rise", 1}, {"risk", 1}, {"react", 1},
+               {"approach", 1}};
 
 int Hits(const float* view)
 {
@@ -157,13 +158,14 @@ std::string Unplayable(const std::string& list, std::map<std::string, int>* vers
 // "layers", tensors layer + ".K"), its output layer `outName`; it takes `width` numbers.
 bool ReadNet(Net* net, const Keys& keys, Tensors& tensors, const std::string& prefix,
              const std::string& tprefix, const std::string& layer, const std::string& outName,
-             int width, const std::string& whose, std::string* error)
+             int width, int view, const std::string& whose, std::string* error)
 {
     auto key = [&](const std::string& k) {
         auto it = keys.find(prefix + k);
         return it == keys.end() ? std::string() : it->second;
     };
     net->width = width;
+    net->view = view;
     std::string features = key("features"), activation = key("activation");
     net->efzFeatures = features == "efz";
     if (!net->efzFeatures && features != "flat") {
@@ -218,6 +220,12 @@ bool ReadNet(Net* net, const Keys& keys, Tensors& tensors, const std::string& pr
                 *error = whose + " features read past its view";
                 return false;
             }
+        }
+        // (a file of the view before the gauges: its input history is where the game
+        // keeps it, after the whole view)
+        for (int32_t& c : cont.i) {
+            if (c >= view)
+                c += kObsDim - view;
         }
         net->cont = std::move(cont.i);
         net->mean = std::move(mean.f);
@@ -441,14 +449,29 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
     const std::string& hex = keys["table"];
     for (size_t i = 0; i + 1 < hex.size(); i += 2)
         table.push_back((uint8_t)strtoul(hex.substr(i, 2).c_str(), nullptr, 16));
-    if (width_ <= 0 || width_ > kObsDim + history * kInputFeatures) {
+    // The view it was trained on (policy:2's key `view`): this game's, or with no key
+    // the one before the characters' gauges. (Not read off the width: a network may take
+    // fewer of its input history's numbers than it keeps.)
+    view_ = ToInt(keys, "view", kObsDimBefore);
+    if (view_ != kObsDim && view_ != kObsDimBefore) {
+        *error = "the agent's view has " + std::to_string(view_) + " numbers: this game's has " +
+                 std::to_string(kObsDim) + " (or " + std::to_string(kObsDimBefore) +
+                 ", a file made before the characters' gauges)";
+        return false;
+    }
+    if (keys.count("view") && versions["policy"] < 2) {
+        *error = "the agent file names its view and is not policy:2";
+        return false;
+    }
+    if (width_ <= 0 || (long long)width_ > (long long)view_ + (long long)history * kInputFeatures) {
         *error = "the agent's network takes " + std::to_string(width_) +
                  " numbers: more than its view and its history";
         return false;
     }
+    view_ = std::min(view_, width_);
 
     // policy:1
-    if (!ReadNet(&net_, keys, tensors, "", "", "pi", "action", width_, "the agent's", error))
+    if (!ReadNet(&net_, keys, tensors, "", "", "pi", "action", width_, view_, "the agent's", error))
         return false;
     if (net_.Outputs() != (int)table.size() || table.empty()) {
         *error = "the agent has " + std::to_string(net_.Outputs()) + " actions and " +
@@ -573,7 +596,7 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
     chooser = Chooser();
     if (hasChooser) {
         if (!ReadNet(&chooser.net, keys, tensors, "chooser_", "chooser.", "chooser.layer",
-                     "chooser.out", width_, "the chooser's", error))
+                     "chooser.out", width_, view_, "the chooser's", error))
             return false;
         if (chooser.net.Outputs() != routeCount + 1) {
             *error = "the agent's chooser is of " + std::to_string(chooser.net.Outputs() - 1) +
@@ -936,6 +959,132 @@ bool Policy::Parse(const unsigned char* data, size_t size, std::string* error)
             risk.jumpHold = std::max(0, ToInt(keys, "risk_jump_hold", 0));
         }
     }
+    react = React();
+    if (versions.count("react")) {
+        if (frameSkip != 1 || delay <= 0) {
+            *error = "the agent's reactions need it to decide every frame, with a delay";
+            return false;
+        }
+        react.plain.assign(table.size(), -1);
+        react.byBits.assign(256, -1);
+        for (size_t a = 0; a < table.size(); a++) {
+            if (react.byBits[table[a]] < 0)
+                react.byBits[table[a]] = (int)a;
+        }
+        for (size_t a = 0; a < table.size(); a++) {
+            react.plain[a] = react.byBits[table[a] & 0x0f];
+            if (react.plain[a] < 0) {
+                *error = "the agent's reactions need every direction without a button";
+                return false;
+            }
+        }
+        react.stand = react.byBits[0x02];
+        react.idle = react.byBits[0x00];
+        react.pressB = react.byBits[0x20];
+        react.pressC = react.byBits[0x40];
+        react.recover = ToInt(keys, "react_recover", 0) != 0;
+        react.recoverNear = std::max(0.0f, ToFloat(keys, "react_recover_near", 130));
+        react.recoverPrior = std::max(0.01f, ToFloat(keys, "react_recover_prior", 2));
+        react.recoverWorth = ToFloat(keys, "react_recover_worth", 0);
+        react.recoverBase = ToFloat(keys, "react_recover_base", -400);
+        react.recoverTemperature = std::max(1.0f, ToFloat(keys, "react_recover_temperature", 200));
+        react.recoverDecay = std::min(1.0f, std::max(0.0f, ToFloat(keys, "react_recover_decay", 0.7f)));
+        react.recoverWindow = std::max(1, ToInt(keys, "react_recover_window", 240));
+        react.recoverCaught = std::max(0.0f, ToFloat(keys, "react_recover_caught", 1500));
+        // react_high: "character:move,move;character:move"
+        const std::string& high = keys["react_high"];
+        react.highMoves.assign(kCharacters, std::vector<int>());
+        for (size_t at = 0; at < high.size();) {
+            size_t end = high.find(';', at);
+            if (end == std::string::npos)
+                end = high.size();
+            std::string item = high.substr(at, end - at);
+            at = end + 1;
+            size_t colon = item.find(':');
+            int who = atoi(item.c_str());
+            if (colon == std::string::npos || who < 0 || who >= kCharacters) {
+                *error = "the agent's react_high is not a list of character:move,move";
+                return false;
+            }
+            for (size_t k = colon + 1; k < item.size();) {
+                size_t comma = item.find(',', k);
+                if (comma == std::string::npos)
+                    comma = item.size();
+                react.highMoves[who].push_back((int)strtol(item.substr(k, comma - k).c_str(), nullptr, 0));
+                k = comma + 1;
+            }
+            react.high = true;
+        }
+        react.grab = ToInt(keys, "react_grab", 0) != 0;
+        if ((react.high && react.stand < 0) ||
+            (react.grab && (react.pressB < 0 || react.pressC < 0 || react.idle < 0))) {
+            *error = "the agent's reactions need actions that hold back, press B and C alone, "
+                     "and hold nothing";
+            return false;
+        }
+        react.on = true;
+    }
+    approach = Approach();
+    if (versions.count("approach")) {
+        if (frameSkip != 1 || delay <= 0) {
+            *error = "the agent's way in needs it to decide every frame, with a delay";
+            return false;
+        }
+        Approach& w = approach;
+        for (size_t a = 0; a < table.size(); a++) {
+            switch (table[a]) {
+            case 0x01: w.forward = (int)a; break;
+            case 0x02: w.back = (int)a; break;
+            case 0x06: w.low = (int)a; break;
+            case 0x04: w.down = (int)a; break;
+            case 0x24: w.hit = (int)a; break;
+            }
+        }
+        if (w.forward < 0 || w.back < 0 || w.low < 0 || w.down < 0 || w.hit < 0) {
+            *error = "the agent's way in needs actions that hold forward, back, down-back and "
+                     "down alone, and down with B";
+            return false;
+        }
+        // approach_against: "character:move,move;character"
+        const std::string& list = keys["approach_against"];
+        w.against.assign(kCharacters, 0);
+        w.moves.assign(kCharacters, std::vector<int>());
+        for (size_t i = 0; i < list.size();) {
+            size_t end = list.find(';', i);
+            if (end == std::string::npos)
+                end = list.size();
+            std::string item = list.substr(i, end - i);
+            size_t colon = item.find(':');
+            char* rest = nullptr;
+            long who = strtol(item.c_str(), &rest, 0);
+            if (item.empty() || rest == item.c_str() || who < 0 || who >= kCharacters) {
+                *error = "the agent's approach_against is not a list of character:move,move";
+                return false;
+            }
+            w.against[who] = 1;
+            for (size_t k = colon == std::string::npos ? item.size() : colon + 1; k < item.size();) {
+                size_t comma = item.find(',', k);
+                if (comma == std::string::npos)
+                    comma = item.size();
+                w.moves[who].push_back((int)strtol(item.substr(k, comma - k).c_str(), nullptr, 0));
+                k = comma + 1;
+            }
+            i = end + 1;
+            w.on = true;
+        }
+        if (!w.on) {
+            *error = "the agent's way in names no character (approach_against)";
+            return false;
+        }
+        w.far = std::max(0.0f, ToFloat(keys, "approach_far", 150));
+        w.guard = ToFloat(keys, "approach_guard", 75);
+        w.reach = std::max(0.0f, ToFloat(keys, "approach_reach", 85));
+        w.range = std::max(0.0f, ToFloat(keys, "approach_range", 200));
+        w.still = std::max(0.0f, ToFloat(keys, "approach_still", 80));
+        w.until = std::max(1, ToInt(keys, "approach_until", 400));
+        w.rest = std::max(0, ToInt(keys, "approach_rest", 60));
+        w.crouch = ToInt(keys, "approach_crouch", 0) != 0;
+    }
     return true;
 }
 
@@ -997,7 +1146,8 @@ void Net::Forward(const float* view, float* outputs) const
         append(chr, index(selfChar, characters), charDim);
         append(chr, index(oppChar, characters), charDim);
     } else {
-        x.assign(view, view + width);
+        x.assign(view, view + this->view);
+        x.insert(x.end(), view + kObsDim, view + kObsDim + (width - this->view));
     }
     for (const Dense& d : layers) {
         y.resize(d.out);
@@ -1069,6 +1219,10 @@ Player::Player(const Policy* policy, uint64_t seed) : policy_(policy), rng_(seed
 
 void Player::Reset()
 {
+    // (a fall followed into the match's end is counted from the last frame it was given,
+    // before that frame is let go of)
+    if (recOpen_ && !fresh_)
+        ReactLast();
     fresh_ = true;
     std::fill(inputs_.begin(), inputs_.end(), 0.0f);
     prev_ = 0;
@@ -1143,12 +1297,33 @@ void Player::Reset()
         risked_ = false;
     }
     risks_ = RiskStats();
+    fallOn_ = fallStop_ = fallNear_ = fallFollowed_ = recSeen_ = recOpen_ = recCaught_ = false;
+    grabLevel_ = -1;
+    grabLast_ = -1;
+    for (int k = 0; k < 4; k++)
+        grabGuess_[k] = -1;
+    recQuiet_ = 0;
+    if (reacted_) {
+        for (int k = 0; k < 2; k++) {
+            recCount_[k] *= policy_->react.recoverDecay;
+            recTotal_[k] *= policy_->react.recoverDecay;
+        }
+        for (int k = 0; k < 4; k++) {
+            grabA_[k] *= 0.7;
+            grabB_[k] *= 0.7;
+        }
+        reacted_ = false;
+    }
+    reacts_ = ReactStats();
+    wayOn_ = false;
+    wayAt_ = wayPress_ = wayRest_ = 0;
+    ways_ = ApproachStats();
 }
 
 namespace {
 
 const int kRoundOver = 3, kDx = 4, kSelfHp = 8, kOppHp = 40, kSelfAct = 18, kOppAir = 71;
-const int kSelfAir = 39;
+const int kSelfAir = 39, kSelfUntech = 29;
 const int kOppY = 46, kOppVy = 48;
 const int kOppHitstun = 52;
 const int kRiskAgain = 12; // steps in which the same move tried again is the same press
@@ -1455,6 +1630,351 @@ int Player::RiskAct(const float* view, int action)
     return action;
 }
 
+// EX Nanase's grab (src/efz.h: her number, the hold, the follow-ups that read a press,
+// those that say which she chose, the escape).
+const int kExNanase = 12;
+const int kGrabHold = 0xfe, kGrabFollowA = 0xff, kGrabFollowB = 0xfb, kGrabEscaped = 0x102;
+const int kGrabFollowAA = 0x12c, kGrabFollowAB = 0x132;
+// Her states that read a press (the hold on its sprite frame 2, each follow-up that has
+// one after it), and what follows each: by her A, by her B.
+const int kGrabReads[4] = {kGrabHold, kGrabFollowA, kGrabFollowAA, kGrabFollowAB};
+const int kGrabThenA[4] = {kGrabFollowA, kGrabFollowAA, 0x12e, 0x13e};
+const int kGrabThenB[4] = {kGrabFollowB, kGrabFollowAB, 0x133, 0x13f};
+const int kGrabPresses = 4; // presses a state: the first one in its window is the one read
+const int kSelfRounds = 32, kOppRounds = 64;
+
+int GrabLevel(const float* v)
+{
+    if ((int)nearbyintf(v[kOppCharacter]) != kExNanase)
+        return -1;
+    int opp = (int)nearbyintf(v[kOppAction]);
+    for (int k = 0; k < 4; k++) {
+        if (opp == kGrabReads[k])
+            return k;
+    }
+    return -1;
+}
+const int kAirRecoveries[2] = {0x9d, 0x9e};
+
+bool AirHitReaction(const float* v)
+{
+    int a = (int)nearbyintf(v[kSelfAct]);
+    return a >= 0x32 && a < 0x60 && v[kSelfAir] > 0;
+}
+
+double Player::RecoverWorth(int arm) const
+{
+    const React& r = policy_->react;
+    double prior = arm ? r.recoverBase : r.recoverWorth;
+    double count = r.recoverPrior + recCount_[arm], total = r.recoverPrior * prior + recTotal_[arm];
+    if (recOpen_ && recCaught_ && recArm_ == arm) { // (the one being followed, hit in already)
+        count += 1;
+        total -= std::max((double)r.recoverCaught, recLost_);
+    }
+    return total / count;
+}
+
+double Player::RecoverStop() const
+{
+    const React& r = policy_->react;
+    if (!r.recover)
+        return 0;
+    double x = (RecoverWorth(0) - RecoverWorth(1)) / r.recoverTemperature;
+    return 1.0 / (1.0 + exp(std::min(50.0, std::max(-50.0, x))));
+}
+
+bool Player::HighSeen(const float* v) const
+{
+    const React& r = policy_->react;
+    if (!r.high || v[kOppAir] > 0)
+        return false;
+    int who = (int)nearbyintf(v[kOppCharacter]), a = (int)nearbyintf(v[kOppAction]);
+    if (who < 0 || who >= (int)r.highMoves.size())
+        return false;
+    for (int m : r.highMoves[who]) {
+        if (m == a)
+            return true;
+    }
+    return false;
+}
+
+// What it sees (in_), counted: its recoveries' account, her follow-ups.
+void Player::ReactWatch()
+{
+    const React& r = policy_->react;
+    const float* v = in_.data();
+    reacted_ = true;
+    int self = (int)nearbyintf(v[kSelfAct]);
+    if (r.recover) {
+        double theirs = 0;
+        if (recOpen_) {
+            // (the window is of steps that are its own to play: a fall not recovered
+            // from is down for a hundred frames and more before the opponent's okizeme
+            // begins, and a recovery hit out of is in the combo)
+            recAge_ += !(self >= 0x32 && self <= 0x79);
+            recSteps_++;
+            recLost_ = std::max(0.0f, recHp_ - v[kSelfHp] * kHp);
+            theirs = std::max(0.0f, recOppHp_ - v[kOppHp] * kHp);
+            if (!recCaught_ && recLost_ > 1 && theirs <= 0) { // hit before it hit
+                recCaught_ = true;
+                reacts_.recoveriesCaught += recArm_ == 0;
+            }
+        }
+        bool rec = self == kAirRecoveries[0] || self == kAirRecoveries[1];
+        bool falling = AirHitReaction(v);
+        int arm = -1;
+        if (rec && !recSeen_) {
+            if (fallNear_) // a recovery out of a fall near the opponent
+                arm = 0;
+            fallOn_ = fallStop_ = fallFollowed_ = false; // (hit out of it: a new fall, drawn for anew)
+        } else if (falling && fallStop_ && !fallFollowed_ && v[kSelfUntech] <= 0) {
+            arm = 1; // a fall stopped, on the first frame it could have recovered on
+            fallFollowed_ = true;
+        }
+        if (v[kRoundOver] != 0 || recQuiet_ > 0)
+            arm = -1;
+        if (recQuiet_ > 0)
+            recQuiet_--;
+        // (followed until its window is over, or the next one begins)
+        if (recOpen_ && (v[kRoundOver] != 0 || recAge_ >= r.recoverWindow ||
+                         recSteps_ >= 3 * r.recoverWindow || arm >= 0)) {
+            recCount_[recArm_] += 1;
+            recTotal_[recArm_] += theirs - recLost_;
+            recOpen_ = false;
+        }
+        if (arm >= 0) {
+            recOpen_ = true;
+            recArm_ = arm;
+            recAge_ = recSteps_ = 0;
+            recCaught_ = false;
+            recLost_ = 0;
+            recHp_ = v[kSelfHp] * kHp;
+            recOppHp_ = v[kOppHp] * kHp;
+            (arm ? reacts_.stops : reacts_.recoveries)++;
+        }
+        recSeen_ = rec;
+        if (!falling && !rec)
+            fallOn_ = fallStop_ = fallNear_ = fallFollowed_ = false;
+    }
+    if (r.grab) {
+        int opp = (int)nearbyintf(v[kOppAction]);
+        bool hers = (int)nearbyintf(v[kOppCharacter]) == kExNanase;
+        if (hers && opp != grabLast_) {
+            for (int k = 0; k < 4; k++) { // what she did after a state that read a press
+                if (grabLast_ != kGrabReads[k])
+                    continue;
+                if (opp == kGrabThenA[k])
+                    grabA_[k] += 1;
+                if (opp == kGrabThenB[k])
+                    grabB_[k] += 1;
+                // (escaped: the follow-up was the one its button answers)
+                if (opp == kGrabEscaped && grabGuess_[k] >= 0)
+                    (grabGuess_[k] ? grabB_[k] : grabA_[k]) += 1;
+            }
+            if (opp == kGrabEscaped)
+                reacts_.grabEscapes++;
+        }
+        grabLast_ = hers ? opp : -1;
+    }
+}
+
+// The match over in a fall it followed: what the last frame it was given had.
+void Player::ReactLast()
+{
+    const float* last = seen_.data();
+    recCount_[recArm_] += 1;
+    recTotal_[recArm_] += std::max(0.0, (double)recOppHp_ - last[kOppHp] * kHp) -
+                          std::max(recLost_, (double)recHp_ - last[kSelfHp] * kHp);
+    recOpen_ = false;
+}
+
+// A round over between two of its steps (the KO's frames are not its to play, and by
+// the next round it has seen them): the fall it follows ends there, with the HP of the
+// last frame before and all the loser's. The round is over when a score has changed, or
+// when HP have come back with none changed: a double KO at match point, which the game
+// scores for neither (src/scene3.cpp's CheckKo), and both lost all they had. (A double KO
+// that the game scores for the one behind counts the other's HP whole and the scorer's
+// as the last frame had them.)
+void Player::ReactRound()
+{
+    const float* now = seen_.data();
+    const float* before = seen_.data() + kObsDim;
+    bool lost = now[kOppRounds] > before[kOppRounds] + 0.5f;
+    bool won = now[kSelfRounds] > before[kSelfRounds] + 0.5f;
+    if (!lost && !won) {
+        const float back = 0.2f; // (of all its HP, in one step: no move gives that back)
+        if (!(now[kSelfHp] > before[kSelfHp] + back || now[kOppHp] > before[kOppHp] + back))
+            return;
+        lost = won = true;
+    }
+    if (recOpen_) {
+        double mine = lost ? recHp_ : std::max(recLost_, (double)recHp_ - before[kSelfHp] * kHp);
+        double theirs = won ? recOppHp_ : std::max(0.0, (double)recOppHp_ - before[kOppHp] * kHp);
+        recCount_[recArm_] += 1;
+        recTotal_[recArm_] += theirs - mine;
+        recOpen_ = false;
+    }
+    recQuiet_ = policy_->delay + 1; // (the views it has yet to see are the round before's)
+    fallOn_ = fallStop_ = fallNear_ = fallFollowed_ = false;
+}
+
+int Player::ReactAct(int action, bool own)
+{
+    const React& r = policy_->react;
+    const float* v = in_.data();
+    if (r.grab) {
+        // Each state of hers that reads a press is guessed for anew, when it sees it:
+        // the first press in the state's window is the one read, so it presses a few
+        // times and then nothing, and the next state's window finds it not pressing.
+        int level = GrabLevel(v);
+        if (level != grabLevel_) {
+            grabLevel_ = level;
+            if (level >= 0) {
+                double b = (grabB_[level] + 1) / (grabA_[level] + grabB_[level] + 2);
+                grabPressB_ = std::uniform_real_distribution<double>(0.0, 1.0)(rng_) < b;
+                grabGuess_[level] = grabPressB_;
+                grabStep_ = 0;
+                if (level == 0) {
+                    for (int k = 1; k < 4; k++)
+                        grabGuess_[k] = -1;
+                    reacts_.grabs++;
+                    reacts_.grabB += grabPressB_;
+                }
+            }
+        }
+        if (level >= 0) {
+            // (the hold reads on its sprite frame 2 alone)
+            if (level == 0 && v[kOppFrame] < 1.5f)
+                return r.idle;
+            int k = grabStep_++;
+            return k < 2 * kGrabPresses && k % 2 == 0 ? (grabPressB_ ? r.pressB : r.pressC) : r.idle;
+        }
+    }
+    uint8_t bits = policy_->table[action];
+    if (r.recover && AirHitReaction(v) && v[kRoundOver] == 0) {
+        if (!fallOn_) { // drawn for once a fall, as it sees it begin
+            fallOn_ = true;
+            fallNear_ = fabsf(v[kDx]) * kPixels <= r.recoverNear;
+            fallStop_ = fallNear_ &&
+                        std::uniform_real_distribution<double>(0.0, 1.0)(rng_) < RecoverStop();
+            if (fallNear_) {
+                reacts_.falls++;
+                reacts_.fallsStopped += fallStop_;
+            }
+        } else if (!fallStop_ && !fallNear_ && fabsf(v[kDx]) * kPixels <= r.recoverNear) {
+            // (the opponent came near in the fall: drawn for then)
+            fallNear_ = true;
+            fallStop_ = std::uniform_real_distribution<double>(0.0, 1.0)(rng_) < RecoverStop();
+            reacts_.falls++;
+            reacts_.fallsStopped += fallStop_;
+        }
+        if (fallStop_ && (bits & 0xf0))
+            return r.plain[action];
+    }
+    if (r.high && own && (bits == 0x02 || bits == 0x06)) {
+        const int delay = policy_->delay;
+        const int s = policy_->rise.sight > 0 ? std::min(policy_->rise.sight, delay) : delay;
+        if (HighSeen(seen_.data() + (size_t)s * kObsDim)) {
+            reacts_.highSteps++;
+            return r.stand;
+        }
+    }
+    return action;
+}
+
+// Pixels to the nearest of the opponent's objects that can still hit, where it should be
+// by now: its place in the late view (observe.cpp's WriteObjects: from the viewer, / 320)
+// carried on by its speed (an object moves 3 pixels a step for each 1 of its vx, which the
+// view has / 20: 60 a step) less the agent's own steps since. kNoShot: none coming.
+const float kNoShot = 1e9f;
+const float kObjectPixels = 320.0f, kObjectSpeed = 60.0f, kShotPassed = 20.0f;
+const int kSelfX = 13, kOppX = 45, kOppHits = 62, kIntro = 2;
+const int kOppObjects = kGlobalFeatures + 2 * kPlayerFeatures + kObjects * kObjectFeatures;
+
+float Player::ShotNear(const float* view) const
+{
+    const Approach& w = policy_->approach;
+    const float* seen = in_.data();
+    float moved = (view[kSelfX] - seen[kSelfX]) * 320.0f;
+    // (an object's speed is along its own facing: from the opponent to the agent)
+    float way = seen[kDx] > 0 ? -1.0f : 1.0f;
+    float best = kNoShot;
+    for (int k = 0; k < kObjects; k++) {
+        const float* o = seen + kOppObjects + k * kObjectFeatures;
+        if (!(o[0] > 0 && o[5] > 0))
+            continue;
+        float rel = o[1] * kObjectPixels + way * policy_->delay * o[3] * kObjectSpeed - moved;
+        bool still = fabsf(o[3]) < 0.01f;
+        if (still && fabsf(rel) > w.still) // (pillars stand where they rise)
+            continue;
+        // (one that has passed the agent by now is no longer coming)
+        float going = way * (o[3] > 0 ? 1.0f : o[3] < 0 ? -1.0f : 0.0f);
+        if (!still && fabsf(rel) > kShotPassed && (rel > 0 ? 1.0f : -1.0f) == going)
+            continue;
+        best = std::min(best, fabsf(rel));
+    }
+    return best;
+}
+
+// The step's action with its way in: the walk's, or `action` (its own play's, a plan's;
+// own: the step is its own play's).
+int Player::ApproachAct(const float* view, int action, bool own)
+{
+    const Approach& w = policy_->approach;
+    const float* seen = in_.data();
+    int who = (int)nearbyintf(seen[kOppCharacter]);
+    if (who < 0 || who >= (int)w.against.size() || !w.against[who])
+        return action;
+    int self = (int)nearbyintf(view[kSelfAct]), opp = (int)nearbyintf(seen[kOppAction]);
+    float d = fabsf(seen[kOppX] - view[kSelfX]) * 320.0f; // to where the opponent was seen
+    bool down = self >= 0x60 && self <= 0x63;
+    // (its own hit as it sees it, delay steps late: the press is not confirmed at once)
+    bool free = view[kSelfHitstun] == 0 && view[kSelfAir] == 0 && seen[kComboHits] == 0 &&
+                view[kOppHits] == 0 && view[kIntro] == 0 && view[kRoundOver] == 0 && !down;
+    if (!wayOn_) {
+        if (wayRest_ > 0)
+            wayRest_--;
+        bool ready = self <= 0x9 || self == 0xe || self == 0xf || self == 0x10 || // free,
+                     (self >= 0x96 && self <= 0x9c) || (self >= 0xa8 && self <= 0xaa); // a guard
+        // (it begins on a step of its own play: not over a plan's inputs or a rising's guard)
+        if (!(wayRest_ == 0 && own && free && ready && d >= w.far && seen[kOppHitstun] == 0 &&
+              !(opp >= 0x60 && opp <= 0x63)))
+            return action;
+        wayOn_ = true;
+        wayAt_ = wayPress_ = 0;
+        ways_.begun++;
+    }
+    wayAt_++;
+    if (!free || wayAt_ > w.until) {
+        ways_.hit += view[kSelfHitstun] > 0;
+        wayOn_ = false;
+        wayRest_ = w.rest;
+        return action;
+    }
+    ways_.steps++;
+    if (wayPress_ > 0) { // the low B, pressed three times
+        if (++wayPress_ > 6) {
+            ways_.pressed++;
+            wayOn_ = false;
+            wayRest_ = w.rest;
+            return action;
+        }
+        return wayPress_ % 2 ? w.hit : w.down;
+    }
+    bool sent = false; // the opponent seen in a move that sends shots
+    for (int m : w.moves[who])
+        sent = sent || m == opp;
+    if (ShotNear(view) <= w.guard || (sent && d <= w.range)) {
+        ways_.guarded++;
+        return w.crouch ? w.low : w.back;
+    }
+    if (d <= w.reach) {
+        wayPress_ = 1;
+        return w.hit;
+    }
+    return w.forward;
+}
+
 // rise.py's Rise.watch, the guard's part: from what it sees (in_), a knockdown noted,
 // the attacker on it noted, and as it sees itself up whether the attacker is in a move.
 void Player::RiseWatch()
@@ -1637,7 +2157,7 @@ bool Player::RiseStands()
     const int s = r.sight > 0 ? std::min(r.sight, delay) : delay;
     const float* v = seen_.data() + (size_t)s * kObsDim;
     if (!(v[kOppAir] > 0))
-        return false;
+        return HighSeen(v); // (on the ground: in a move only a standing guard stops)
     if (r.land) {
         float before = s < delay ? v[kObsDim + kOppVy] : riseOldVy_;
         if (StepsToLand(v[kOppY], v[kOppVy], before) < s) { // down by now, as it fell
@@ -2198,6 +2718,11 @@ uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
         RiseWatch();
     if (policy_->risk.on)
         RiskWatch();
+    if (policy_->react.on) {
+        if (policy_->react.recover)
+            ReactRound();
+        ReactWatch();
+    }
     int action;
     bool own = false; // the step is its own play's
     if (!planner_ && !mix_) {
@@ -2274,6 +2799,10 @@ uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
     }
     if (policy_->risk.on && own)
         action = RiskAct(view, action);
+    if (policy_->react.on)
+        action = ReactAct(action, own);
+    if (policy_->approach.on)
+        action = ApproachAct(view, action, own);
     last_ = action;
     bytes_ = policy_->table[action];
     inputsBefore_ = inputs_;

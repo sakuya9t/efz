@@ -18,20 +18,22 @@ class Layout(unittest.TestCase):
     def test_structures_match_the_header(self):
         # port/headless/efz_env.h; tests/headless_test.cpp checks the C side.
         self.assertEqual(ctypes.sizeof(_native.Config), 72)
-        self.assertEqual(_native.VERSION, 10)
+        self.assertEqual(_native.VERSION, 11)
         self.assertEqual(ctypes.sizeof(_native.Match), 20)
         self.assertEqual(ctypes.sizeof(_native.Info), 36)
         self.assertEqual(ctypes.sizeof(_native.Buffers), 6 * ctypes.sizeof(ctypes.c_void_p))
         self.assertEqual(ctypes.sizeof(_native.SoundEvent), 60)
         self.assertEqual(ctypes.sizeof(_native.AgentInfo), 11 * 4 + 3 * 64)
-        self.assertEqual(ctypes.sizeof(_native.Plan), 16 + 3 * 64 * 4 + 168 * 4 + 8)
+        self.assertEqual(ctypes.sizeof(_native.Plan), 16 + 3 * 64 * 4 + _native.OBS_DIM * 4 + 8)
 
     def test_library(self):
         lib = _native.library()
         self.assertEqual(lib.efz_env_version(), _native.VERSION)
         dim = lib.efz_env_obs_dim()
         names = [lib.efz_env_obs_name(i).decode() for i in range(dim)]
-        self.assertEqual(dim, 168)
+        self.assertEqual(dim, _native.OBS_DIM)
+        self.assertEqual(dim, 172)  # 168, then each player's own gauge
+        self.assertEqual(names[168:], ['self_char_gauge', 'self_char_mode', 'opp_char_gauge', 'opp_char_mode'])
         self.assertEqual(len(set(names)), dim)
         self.assertIsNone(lib.efz_env_obs_name(dim))
         self.assertEqual(character_names()[1], 'ayu')
