@@ -1725,6 +1725,102 @@ class NativeAsOpponent(unittest.TestCase):
             twin.close()
 
 
+@unittest.skipUnless(DATA, 'the game data (EFZ_DATA)')
+class FromKeptMoments(unittest.TestCase):
+    """Matches begun from kept moments (EfzSB3VecEnv.keep_moment and begin_from;
+    runs/human-ayu/moments.py, finetune.py --moments)."""
+
+    HISTORY, DELAY = 4, 5
+
+    def env(self, n, **more):
+        from efz_env.sb3 import EfzSB3VecEnv
+        idle = lambda obs: np.zeros(len(obs), np.int64)
+        return EfzSB3VecEnv(DATA, n, opponent=idle, chars=[('ayu', 'mai')] * n, frame_skip=1,
+                            history=self.HISTORY, delay=self.DELAY, seed=3, **more)
+
+    def test_a_match_goes_on_from_one_as_it_did(self):
+        """The game, the views and the inputs are the moment's: another environment that
+        begins from it and is given the same inputs shows what the first one showed."""
+        env = self.env(2, max_frames=0)
+        rng = np.random.default_rng(1)
+        env.reset()
+        for _ in range(260):
+            env.step(rng.integers(0, env.action_space.n, 2))
+        m = env.keep_moment(0)
+        view = env._view[0].copy()
+        played = rng.integers(0, env.action_space.n, 60)
+        want = [env.step(np.array([a, 0]))[0][0] for a in played]
+        env.begin_from(1, m)
+        np.testing.assert_array_equal(env._view[1], view)
+        self.assertEqual(int(env._length[1]), 0)
+        got = [env.step(np.array([0, a]))[0][1] for a in played]
+        np.testing.assert_array_equal(np.array(got), np.array(want))
+        env.close()
+
+    def test_a_share_of_the_matches_plays_from_them(self):
+        sys.path.insert(0, RUNS)
+        try:
+            import moments
+        except ImportError as e:
+            self.skipTest(f'runs/human-ayu: {e}')
+        n, limit = 4, 30
+        env = self.env(n, max_frames=0)
+        kept = moments.Moments({'mai': 0.5}, near=0, far=640, limit=limit, size=6, keep=1.0,
+                               hp=0, ready=2, seed=1)
+        drill = kept.attach(env, ['mai', 'mai', 'mai', None])
+        self.assertEqual(int(drill.sum()), 2)  # (of the three watched; never the fourth)
+        self.assertFalse(drill[3])
+        rng = np.random.default_rng(2)
+        obs = env.reset()
+        width = env.env.obs_dim
+        ends, length, first = [], np.zeros(n, int), []
+        # (a reward on each match's last step, to see it kept: the game's own array, as it
+        # is before the next match begins)
+        env.on_end.append(lambda ended: env.env.reward.__setitem__((ended, 0), 0.25))
+        total, before, rewards = np.zeros(n), [], []
+        for _ in range(700):
+            obs, reward, done, infos = env.step(rng.integers(0, env.action_space.n, n))
+            length += 1
+            total += reward
+            for i in np.flatnonzero(done):
+                ends.append((int(i), infos[i].get('moment'), int(length[i]), infos[i]))
+                length[i] = 0
+                if infos[i].get('moment') == 'limit':
+                    rewards.append((float(reward[i]), float(total[i]), infos[i]['episode']['r']))
+                total[i] = 0
+                if kept.begun[i]:
+                    first.append(obs[i, :width].copy())
+                    before.append(float(kept.before[i]))
+        self.assertFalse([e for e in ends if not drill[e[0]]])  # (the others play whole matches)
+        self.assertEqual(sum(e[1] == 'left' for e in ends), 2)  # (theirs, once there were two)
+        limits = [e for e in ends if e[1] == 'limit']
+        self.assertGreater(len(limits), 20)
+        for i, _, steps, info in limits:
+            self.assertEqual(steps, limit)
+            self.assertTrue(info['TimeLimit.truncated'])
+            self.assertEqual(info['terminal_observation'].shape, obs[i].shape)
+        # Its last step's reward is the learner's, and its return is its own steps' (the
+        # moment's game had one already).
+        self.assertTrue(any(abs(b) > 0.01 for b in before))
+        for last, summed, said in rewards:
+            self.assertEqual(last, 0.25)
+            self.assertAlmostEqual(said, summed - 0.25, places=4)
+        # Each begins with a kept moment's view of then (the reaction time holds).
+        views = [m['seen'][0, self.DELAY] for m in kept.pools['mai']]
+        self.assertEqual(len(views), 6)
+        shown = sum(any(np.array_equal(f, v) for v in views) for f in first[-6:])
+        self.assertGreater(shown, 0)  # (but for the moments replaced since)
+        got = kept.take()['mai']
+        self.assertEqual(got['played'], len(limits))
+        self.assertEqual(got['limit'], len(limits))
+        self.assertEqual(got['steps'], limit)
+        self.assertEqual(got['left'], 2)
+        self.assertEqual(got['pool'], 6)
+        self.assertGreaterEqual(got['seen'], got['kept'])
+        self.assertEqual(kept.take()['mai']['played'], 0)
+        env.close()
+
+
 class RiseAsRisePy(unittest.TestCase):
     """The game's guard on rising (policy.h's Rise: the module rise:1) against
     runs/human-ayu/rise.py's with guard=true, carry=true: from the same views, the guard

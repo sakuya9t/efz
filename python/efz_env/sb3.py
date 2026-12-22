@@ -332,6 +332,12 @@ class EfzSB3VecEnv(VecEnv):
         # memory: efz_env.memory.Memory's arguments ({} for its defaults): each player's
         # match memory, made from what it sees (the delayed view), its features after
         # the extra ones; kept over a set's matches.
+        # moments: what begins matches from kept moments (runs/human-ayu's moments.Moments),
+        # None for none. cut(self): the matches to end on this step as at a time limit
+        # though their games go on (it then begins another in each); step(self, ended,
+        # infos): called each step once the views are in place (infos: None at a reset),
+        # where it keeps moments (keep_moment) and begins matches from them (begin_from).
+        self.moments = None
         self.memory = None
         if memory is not None:
             from .memory import Memory, SIZE
@@ -384,6 +390,30 @@ class EfzSB3VecEnv(VecEnv):
             self.memory.update(self._view.reshape(2 * self.n, -1))
             self._remembered = self.memory.features().reshape(self.n, 2, -1)
 
+    def keep_moment(self, i):
+        """Match i as it stands, for begin_from: the game, and what both players have seen
+        and input."""
+        return dict(state=self.env.save_state(i),
+                    seen=None if self.delay is None else self.delay.buf[i].copy(),
+                    hist=None if self.history is None else self.history.buf[i].copy(),
+                    prev=None if self.history is None else self.history.prev[i].copy())
+
+    def begin_from(self, i, moment):
+        """Match i goes on from a keep_moment() of this process (of any environment made
+        alike: the same reaction time and history), as a new match to its players: what
+        they saw and input then is theirs again. The environment's own characters, seed
+        and advantages are its next matches' as before."""
+        self.env.load_state(i, moment['state'])
+        self._view[i] = self.env.obs[i]
+        if self.delay is not None:
+            self.delay.buf[i] = moment['seen']
+            for p in (0, 1):
+                self._view[i, p] = moment['seen'][p, self.delay.each[i, p]]
+        if self.history is not None:
+            self.history.buf[i] = moment['hist']
+            self.history.prev[i] = moment['prev']
+        self._length[i] = 0
+
     def reset(self):
         seeds = [s for s in getattr(self, '_seeds', [])][::self.k] or None
         if seeds is not None and all(s is None for s in seeds):
@@ -399,8 +429,10 @@ class EfzSB3VecEnv(VecEnv):
         self._next_sets(np.ones(self.n, bool), None)
         for hook in self.on_end:
             hook(np.ones(self.n, bool))
+        if self.moments is not None:
+            self.moments.step(self, np.ones(self.n, bool), None)
         self._remember()
-        obs = self._with_history(obs)
+        obs = self._with_history(self._view)
         if hasattr(self, '_reset_seeds'):
             self._reset_seeds()
         if hasattr(self, '_reset_options'):
@@ -428,12 +460,19 @@ class EfzSB3VecEnv(VecEnv):
     def step_wait(self):
         obs, reward, terminated, truncated, info = self.env.step_wait()
         self._length += 1
+        final = self.env.final_obs
+        if self.moments is not None:
+            cut = self.moments.cut(self) & ~(terminated | truncated)
+            if cut.any():  # (their games go on: the last view is this step's)
+                truncated = truncated | cut
+                final = final.copy()
+                final[cut] = obs[cut]
         ended = terminated | truncated
         infos = [{} for _ in range(self.num_envs)]
         if self.history is not None:
             self.history.push(info['input'])
         if ended.any():
-            final = self.env.final_obs if self.delay is None else self.delay.peek(self.env.final_obs)
+            final = final if self.delay is None else self.delay.peek(final)
             final = self._agents(self._with_history(final))
             elapsed = round(time.time() - self._start, 6)
             for m in np.flatnonzero(ended):
@@ -458,9 +497,12 @@ class EfzSB3VecEnv(VecEnv):
             self.delay.clear(ended)
             obs = self.delay.push(obs)
         self._view = obs
+        if self.moments is not None:
+            reward = reward.copy()  # (the game's own array: a game loaded has none)
+            self.moments.step(self, ended, infos)
         self._remember()
         dones = np.repeat(ended, self.k)
-        obs = self._with_history(obs)
+        obs = self._with_history(self._view)
         return self._agents(obs).copy(), self._agents(reward).copy(), dones, infos
 
     def close(self):
