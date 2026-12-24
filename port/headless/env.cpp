@@ -1459,6 +1459,13 @@ public:
         BindArena(nullptr);
         return n;
     }
+    int Jam(int p) override
+    {
+        BindArena(s_.arena);
+        int level = agent::JamLevel(Fight()->m_players[p]);
+        BindArena(nullptr);
+        return level;
+    }
     uint8_t Read(int p) override
     {
         BindArena(s_.arena);

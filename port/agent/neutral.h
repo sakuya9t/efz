@@ -45,6 +45,10 @@ struct Exchange {
     bool blocked5C = false;
     int foeHp = 9999, foePower = 0;
     bool foeRF = false;
+    // Start after the previous v2 layout, including its trailing padding.
+    alignas(int) bool recoilCounter = false; // our attack was RG'd, until a pattern change
+    bool recoilCancel = false; // our own grounded attack connected
+    bool guardLocked = false;
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
@@ -79,8 +83,12 @@ private:
     int think = 0, hold = 0, specialWait = 0, guardHabit = 0, rushHabit = 0;
     int dash = 0, dashDir = 0, taps = 0, guardPlan = 0, lastGuard = 6;
     int slip = 0; // inputs left to complete Kaori's defensive 66
+    enum class Counter { Undecided, Pass, Guard, Reverse };
+    Counter counterPlan = Counter::Undecided;
+    bool recoilReply = false; // the current attack was started out of RG
     int walk = 0; // remaining approach frames after a blocked 2A
     bool walkThrow = false;
+    int reply2A = -1; // frames since the post-block 2A hit, -1 when not armed
     int shotHit = 0; // EX Nanase 214A is hit 1 in neutral or hit 3 after 2B, 5C
     // EX Nanase's four opportunities to guess. Keep branch counts across
     // combo handoffs, like the other opponent habits.
@@ -98,6 +106,7 @@ private:
     int Dash(const Exchange& e, int direction, int frames);
     int Guard(const Exchange& e);
     int RecoilGuard(const Exchange& e);
+    int RecoilCounter(const Exchange& e);
     int KaoriStep(const Exchange& e);
     int Pressure(const Exchange& e);
     void ContinueGrab(const Exchange& e);

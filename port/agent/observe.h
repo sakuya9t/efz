@@ -35,6 +35,9 @@ void WriteView(float* out, CScene3* fight, CGame* game, int viewer, int frame, i
 const char* ObservationName(int i);
 // The game's character numbers' names (0 "nanase" .. 24 "mizuka"); nullptr out of range.
 const char* CharacterName(int c);
+// Sleeping Nayuki's HUD level, zero for other characters. Separate
+// from the learned policy's observation vector.
+int JamLevel(const CPlayer* player);
 // The controls `p` played on the frame just run, as CPlayer::ReadInput read them: its
 // directions on the screen and its buttons held (or pressed: the CPU presses them
 // without holding). The control byte's bits: right 1, left 2, down 4, up 8, A-D 0x10-0x80.

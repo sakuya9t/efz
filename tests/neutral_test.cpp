@@ -128,6 +128,111 @@ void Reversals()
     }
 }
 
+void RecoilCounters()
+{
+    auto e = Ground(53);
+    e.self = CEXNanase::k5BFar;
+    e.foe = kRecoilGuardCrouch;
+    e.recoilCounter = e.recoilCancel = true;
+    e.rf = true;
+    Neutral cpu(12, 10, 4, 1);
+    for (int i = 0; i < 22; ++i)
+        CHECK(!cpu.Step(e) && cpu.Command() == kCmdNone);
+
+    // A jab is visible for one frame before the level 4 reaction.
+    // The cancel window has closed but RC still works in recovery.
+    e.foe = kFirstCharacterAction;
+    e.strike = 3;
+    e.cancellable = false;
+    e.guardMask = kAttackGuardCrouch;
+    CHECK(cpu.Step(e) == 0);
+    e.heldHorizontal = true;
+    e.strike = 2;
+    CHECK(cpu.Step(e) == 0);
+    e.heldHorizontal = false;
+    e.strike = 1;
+    CHECK(cpu.Step(e) == (Back | Down) && cpu.Command() == kCmdNone);
+    e.heldHorizontal = true;
+    e.rgWindow = 33;
+    e.strike = 3;
+    e.guardMask = kAttackGuardStand;
+    CHECK(cpu.Step(e) == Back); // keep an expiring window against a faster hit
+    e.shot = 1;
+    e.shotMask = kAttackGuardCrouch;
+    CHECK(cpu.Step(e) == (Back | Down));
+    e.height = 30;
+    CHECK(cpu.Step(e) == Back); // even when ordinary air guard is illegal
+    e.shotMask = 0;
+    CHECK(cpu.Step(e) == 0);
+    e.shotMask = 7;
+    e.guardLocked = true;
+    CHECK(cpu.Step(e) == 0);
+    e.guardLocked = e.recoilCounter = false;
+    CHECK(cpu.Step(e) == 0); // no RC on an ordinary block
+
+    // A direct reversal may cancel a connected ground normal. Keep
+    // guarding if the engine rejects the cancel. Never buffer past it.
+    auto reply = Ground(42);
+    reply.self = CEXNanase::k2B;
+    reply.foe = kFirstCharacterAction;
+    reply.strike = 3;
+    reply.recoilCounter = reply.recoilCancel = reply.rf = true;
+    int reversals = 0, locked = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        Neutral ex(12, 10, 4, seed);
+        CHECK(!ex.Step(reply));
+        int pad = ex.Step(reply);
+        if (ex.Command() == kCmd623C) {
+            ++reversals;
+            CHECK(pad == (Back | Down));
+            CHECK(ex.Step(reply) == pad && ex.Command() == kCmd623C);
+            CHECK(ex.stats.reversals == 1);
+            auto lost = reply;
+            lost.rf = false;
+            CHECK(ex.Step(lost) == pad && ex.Command() == kCmdNone);
+            lost.recoilCounter = false;
+            lost.self = CEXNanase::k623C;
+            CHECK(!ex.Step(lost) && ex.Command() == kCmdNone);
+        }
+        auto lock = reply;
+        lock.rgWindow = 19;
+        Neutral blocked(12, 10, 4, seed);
+        blocked.Step(lock);
+        blocked.Step(lock);
+        locked += blocked.Command() == kCmd623C;
+        lock.recoilCancel = false; // only a detached projectile was RG'd
+        blocked.Step(lock);
+        CHECK(blocked.Command() == kCmdNone);
+    }
+    CHECK(reversals > 0 && reversals < 50 && locked > 85);
+
+    reply.self = CEXNanase::kDash2B;
+    reply.foe = kRecoilGuardStand;
+    reply.strike = 999;
+    CHECK(!cpu.Step(reply) && cpu.Command() == kCmd22C);
+
+    // RG -> jab -> opponent RC -> our RC. Don't jab into another RC.
+    Neutral chain(12, 10, 4, 1);
+    auto rg = Ground(40);
+    rg.self = kRecoilGuardCrouch;
+    rg.foe = kFirstCharacterAction;
+    for (int i = 0; i < 16; ++i)
+        chain.Step(rg);
+    CHECK(chain.Step(rg) == A);
+    reply.self = kFirstCharacterAction;
+    reply.rf = false;
+    CHECK(!chain.Step(reply));
+    reply.foe = kFirstCharacterAction;
+    reply.strike = 3;
+    chain.Step(reply);
+    CHECK(chain.Step(reply) == (Back | Down));
+    rg.rf = true;
+    for (int i = 0; i < 24; ++i)
+        CHECK(chain.Step(rg) == (Back | Down) && chain.Command() == kCmdNone);
+    rg.self = kStand;
+    CHECK(chain.Step(rg) == (Back | Down));
+}
+
 void Shots()
 {
     auto test = [](int id, int command) {
@@ -934,6 +1039,56 @@ void SayuriPressure()
     CHECK(switchSide(true, 519) == 0);
 }
 
+void ExNanaseBlockReply()
+{
+    auto reply = [](Neutral& cpu, int distance) {
+        auto e = Ground(distance);
+        e.self = kGuardCrouchLight;
+        e.foe = CNayuki::k2A;
+        cpu.Step(e);
+        e.self = kCrouch;
+        e.foe = kWalkForward;
+        e.closing = 2;
+        return cpu.Step(e);
+    };
+    auto hit = Ground(60);
+    hit.self = CEXNanase::k2A;
+    hit.foe = kHitCrouchLight;
+    hit.comboHits = 1;
+    hit.connected = true;
+    for (int other : {10, 22}) {
+        Neutral cpu(12, other, 4, 1);
+        CHECK(reply(cpu, 65) == (Down | A));
+        for (int t = 0; t <= kCpuLead + 1; ++t) {
+            CHECK(cpu.Step(hit) == (t == kCpuLead ? B : 0));
+            CHECK(cpu.Command() == kCmdNone);
+        }
+        auto next = hit;
+        next.self = CEXNanase::k5BFar;
+        next.connected = false;
+        CHECK(cpu.Step(next) == 0 && cpu.Command() == 0);
+        cpu.Reset();
+        CHECK(reply(cpu, 66) & B);
+        cpu.Reset();
+        CHECK(reply(cpu, 55) == (Down | A));
+        auto block = hit;
+        block.foe = kGuardCrouchLight;
+        block.connected = false;
+        block.comboHits = 0;
+        CHECK(cpu.Step(block) == 0);
+        cpu.Step(Ground(80));
+        CHECK(cpu.Step(hit) == 0 && cpu.Command() == 0);
+        cpu.Reset();
+        CHECK(reply(cpu, 55) == (Down | A));
+        cpu.Reset();
+        CHECK(cpu.Step(hit) == 0 && cpu.Command() == 0);
+    }
+    Neutral awake(12, 17, 4, 1);
+    CHECK(reply(awake, 60) & B);
+    Neutral lower(12, 10, 3, 1);
+    CHECK(reply(lower, 60) & B);
+}
+
 void ExNanaseConfirm()
 {
     using Ex = CEXNanase;
@@ -1630,6 +1785,7 @@ int main()
 {
     Defence();
     Reversals();
+    RecoilCounters();
     Shots();
     Movement();
     AirThrows();
@@ -1644,6 +1800,7 @@ int main()
     AgainstSayuri();
     ExNanaseJumpIn();
     SayuriPressure();
+    ExNanaseBlockReply();
     ExNanaseConfirm();
     ExNanaseAirConfirm();
     ExNanaseShotConfirm();

@@ -538,11 +538,23 @@ combo planner has its own randomness and time budget.
 - [exchange.cpp](../port/agent/exchange.cpp) projects the opponent's animation
   boxes and active projectiles. A new threat can interrupt a walk or dash.
   Level 4 sometimes releases horizontal input before contact to arm EFZ's
-  recoil guard. The CPU reads its own RG window and only counters after
-  seeing an RG or during its wake-up buffer. It holds guard through
+  recoil guard. The CPU reads its own RG window and holds guard through
   uncancellable RG frames, including while buffering a reversal. EX
   Nanase's crouch RG stays locked for 66 ticks. A second hit on tick
   61 or 64 can catch a released direction before any counter starts.
+- When the opponent RGs the CPU's attack, the game permits a recoil
+  counter (RC) during that move's recovery. The CPU waits for a visible
+  reply within six frames of contact, checking strikes and projectiles
+  against the recovering sprite's extended hurtboxes too. It releases
+  horizontal input to rearm RG when needed and holds the appropriate
+  guard through an active window. On a cancellable ground hit against
+  RG, a close strike can also prompt a tested invincible reversal.
+  Level 4 tries it 27% of the time with RC available and 97% when RC
+  looks unavailable. The game checks the cancel level and the CPU
+  supplies the defensive input even if the cancel fails. ExNanase's
+  6C and dash 2B IC take priority. If the opponent counters the CPU's
+  own RG reply and the CPU gets another RC, it guards through that
+  exchange to avoid repeating the same jab.
 - After its own RG the CPU can use a tested reversal, jab or keep
   guarding. For a ground jab it checks the first active boxes of 5A and
   2A against the opponent's projected hurtboxes, then picks the faster
@@ -634,6 +646,21 @@ combo planner has its own randomness and time budget.
   landing 5A, near 5B, far 5B and 6C against an opponent attempting
   air recovery. Landing 5A must connect for the route to score. The
   planner can switch to a stronger continuation on subsequent hits.
+- Against sleeping Nayuki, level 4 ExNanase uses 2A in place of 5B
+  or 2B on the first free frame after a normal ground block when both
+  are grounded within 65 pixels. On hit she presses B eight frames
+  later and hands control to the combo player as soon as 5B starts.
+  Other 2A starters and recoil guard replies keep their usual behavior.
+- Against sleeping Nayuki with four or more jam levels, level 4
+  ExNanase takes a KO first. Otherwise, removing a level is worth
+  600 extra points when comparing simulated damage. Four levels
+  unlock Nayuki's faster roll. At three or fewer the usual scoring
+  applies. The community combo planner tries air recovery on the
+  defender's copy. If she is down when the combo ends or the simulation
+  reaches its limit, the planner waits up to 72 more frames to verify
+  that her gauge decreases on wake-up. It stops scoring at the 41236
+  hold because Nayuki can escape the follow-up. The same checks apply
+  when replanning later hits.
 - [ExNanase](cpu-matrix.md#exnanase-level-4-baseline) uses 6C without IC
   only within nine pixels of maximum reach against a stationary target.
   The limit depends on the opponent's standing or crouching hurtbox.

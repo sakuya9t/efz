@@ -134,7 +134,36 @@ int JabContact(CPlayer* p, CPlayer* q, int toward, int move)
     return 0;
 }
 
-void Strike(Exchange& e, CPlayer* q, int toward)
+// A counter-jab can hit the extended arm of the move that was RG'd.
+// Use the recovering sprite in addition to the usual neutral body estimate.
+bool Threatens(const Exchange& e, CPlayer* p, int facing, int ticks,
+               double left, double right, double top, double bottom)
+{
+    if (left <= 22 && right >= -22 && top <= 0 && bottom >= -100)
+        return true;
+    if (!e.recoilCounter || p->pattern >= 505 || !p->m_patterns[p->pattern].frames)
+        return false;
+    const auto& anim = p->anims[p->pattern];
+    ticks += p->timer;
+    for (int i = p->frame; i < anim.frameCount; ++i) {
+        const auto& sprite = anim.frames[i];
+        ticks -= std::max(1, int(sprite.duration));
+        if (ticks >= 0)
+            continue;
+        for (const auto& box : p->m_patterns[p->pattern].frames[i].boxes) {
+            if (box.right <= box.left || box.bottom <= box.top)
+                continue;
+            int x = p->facing == facing ? box.left - sprite.x : sprite.x - box.right;
+            if (x < right && x + box.right - box.left > left &&
+                box.top - sprite.y < bottom && box.bottom - sprite.y > top)
+                return true;
+        }
+        break;
+    }
+    return false;
+}
+
+void Strike(Exchange& e, CPlayer* p, CPlayer* q, int toward)
 {
     if (q->pattern >= 505)
         return;
@@ -186,9 +215,9 @@ void Strike(Exchange& e, CPlayer* q, int toward)
                 i == q->frame && q->m_attackResult == 2)
                 continue;
             int dx = (e.distance - e.closing * lead) * -toward * q->facing;
-            if (at >= e.strike || dx + 22 < box.left - sprite.x ||
-                dx - 22 > box.right - sprite.x || dy < box.top - sprite.y ||
-                dy - 100 > box.bottom - sprite.y)
+            if (at >= e.strike || !Threatens(e, p, q->facing, std::max(0, ticks),
+                    box.left - sprite.x - dx, box.right - sprite.x - dx,
+                    box.top - sprite.y - dy, box.bottom - sprite.y - dy))
                 continue;
             e.strike = at;
             e.guardMask = (f.flagsAA & kAttackUnblockable) ? 0 : f.flagsAA & 7;
@@ -238,14 +267,21 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
                 if (e.stepClear && t <= 17 && x + 105 >= box.left && x - 105 <= box.right &&
                     y >= box.top && y - 20 <= box.bottom)
                     e.stepClear = false;
-                if (t >= e.shot || x + 22 < box.left || x - 22 > box.right ||
-                    y < box.top || y - 100 > box.bottom)
+                if (t >= e.shot || !Threatens(e, self, o.facing, ticks,
+                        box.left - x, box.right - x, box.top - y, box.bottom - y))
                     continue;
                 e.shot = t;
                 e.shotMask = (f.flagsAA & kAttackUnblockable) ? 0 : f.flagsAA & 7;
             }
         }
     }
+}
+
+bool RecoilCancel(CPlayer* p)
+{
+    // A projectile can give its owner RC without connecting the current move.
+    return p->m_canRecoilCounter && p->pattern >= kFirstCharacterAction &&
+           p->m_attackResult == 2 && p->y == 0 && p->m_sealLevel < 2;
 }
 
 bool ExCancel(CPlayer* p, uint8_t command)
@@ -304,7 +340,8 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
             charge = true;
         if (!charge)
             command = kCmdNone;
-    } else if (p->pattern >= kFirstCharacterAction && !GrabFollowTick(p, command))
+    } else if (p->pattern >= kFirstCharacterAction && !GrabFollowTick(p, command) &&
+               !RecoilCancel(p))
         command = kCmdNone;
     if (command == kCmdNone && (p->m_command < kCmd236A || p->m_command == kCmdNone))
         return 0;
@@ -469,6 +506,9 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     e.invulnerable = q->m_invulTime > 0 || q->m_armorTime > 0;
     e.rgWindow = p->m_recoilGuardWindow;
     e.heldHorizontal = p->m_heldDirection != 0;
+    e.recoilCounter = p->m_canRecoilCounter != 0 && p->pattern >= kFirstCharacterAction;
+    e.recoilCancel = RecoilCancel(p);
+    e.guardLocked = p->m_noGuardTime > 0;
     if (p->m_charId == 12 ||
         (p->m_charId == 5 && (p->pattern == CMayu::k214A || p->pattern == CMayu::k214C))) {
         e.stepFrame = p->frame;
@@ -479,7 +519,7 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
         e.stepClear = true;
         e.stepFrame = p->frame;
     }
-    Strike(e, q, toward);
+    Strike(e, p, q, toward);
     if (nayuki && e.wakeIn) {
         // Two wake-ups move vertically. Mio lands early and jumps to
         // sprite 7, while Mayu repeats sprites 5..8 before landing.

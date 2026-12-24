@@ -169,6 +169,7 @@ public:
     int Facing(int p) override { return P(p)->facing; }
     int Hp(int p) override { return P(p)->m_hp > 0 ? P(p)->m_hp : 0; }
     int ComboHits(int p) override { return P(p)->m_comboHits; }
+    int Jam(int p) override { return agent::JamLevel(P(p)); }
     uint8_t Read(int p) override { return agent::ControlsRead(P(p)); }
     bool Over() override
     {
@@ -934,7 +935,7 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         s.share = s.level / 4.0f;
         s.planner->SetShare(s.share);
         s.planner->SetOwnLast(true);
-        s.planner->SetExNanaseAirRoute(s.neutral && s.level == 4 && p->m_charId == 12);
+        s.planner->SetExNanaseRules(s.neutral && s.level == 4 && p->m_charId == 12);
         s.player->SetPlanner(s.planner.get(), side, g_fast ? -1 : kCpuPatience,
                              g_fast ? -1 : kPatienceAgain);
         if (!s.player->Planning()) {

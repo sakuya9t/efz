@@ -202,6 +202,11 @@ void WriteGauge(float* o, CPlayer* p)
 
 } // namespace
 
+int JamLevel(const CPlayer* p)
+{
+    return p->m_charId == 10 || p->m_charId == 22 ? static_cast<const CNayuki*>(p)->m_warmUp : 0;
+}
+
 void WriteView(float* o, CScene3* fight, CGame* game, int v, int frame, int maxFrames)
 {
     CPlayer* self = fight->m_players[v];

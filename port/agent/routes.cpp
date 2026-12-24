@@ -168,6 +168,8 @@ bool Planner::Prelude()
     memcpy(expected, seen_.data(), sizeof(expected));
     world_->Save(&afterDelay_);
     hp0_ = world_->Hp(1 - side_);
+    int jam = exNanaseRules_ ? world_->Jam(1 - side_) : 0;
+    highJam_ = jam >= 4 ? jam : 0; // level four unlocks the fast roll
 
     // Redteam's route_pool: of the pool's entries with this starter (by damage), those
     // landed on this opponent first if the library was kept per victim; those long enough
@@ -215,7 +217,7 @@ bool Planner::Prelude()
     longest = std::max(longest, (int)extra_.size());
     longest_ = std::max(std::min(routes.limit, longest + kTail), kShortest);
     options_.clear();
-    if (exNanaseAirRoute_ && !again_ && starter_ == 0xcf &&
+    if (exNanaseRules_ && !again_ && starter_ == 0xcf &&
         ExNanaseAirLink::Available(expected)) {
         // First B from j.A contact, second B from the forward double jump.
         // The later starts can keep j.C low enough to land before the victim.
@@ -261,6 +263,8 @@ bool Planner::Prelude()
 // its own play's, the defender holding back; the most it dealt, until its combo is over.
 bool Planner::Play(Option& o, Clock::time_point deadline)
 {
+    if (highJam_ && o.over >= 0)
+        return CheckJam(o, deadline);
     const Routes& routes = policy_->routes;
     const int delay = (int)actions_.size();
     if (!o.started) {
@@ -328,7 +332,7 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         uint8_t input[2];
         const int ending = routes.ending;
         input[side_] = ToScreen(bits, facing[side_]);
-        bool tech = ending > 0 || o.entry == kAirLink;
+        bool tech = ending > 0 || highJam_ || o.entry == kAirLink;
         input[1 - side_] = ToScreen(tech && o.t % 2 ? kBackPress : kBack, facing[1 - side_]);
         if (!world_->Step(input))
             return true;
@@ -348,6 +352,17 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
             if (world_->ComboHits(side_) == 0 || world_->Over())
                 o.over = o.t;
         }
+        if (highJam_ && o.over < 0) {
+            // 41236 leads to an A/B escape guess. The defender's air
+            // recovery input on the copy cannot predict that choice.
+            View(side_, now);
+            if (now[18] == 0xfe) // EX Nanase's kGrabHold
+                return true;
+        }
+        if (highJam_ && (o.over >= 0 || o.t + 1 == longest_)) {
+            o.over = o.t;
+            return CheckJam(o, deadline);
+        }
         if (ending > 0) { // how it leaves the victim, to a little after its combo's end
             View(side_, now);
             int action = (int)lround(now[kOppAction]);
@@ -357,6 +372,35 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         o.t++;
         if (o.over >= 0 && (ending <= 0 || o.t - 1 - o.over >= kEndingTail))
             return true;
+    }
+    return true;
+}
+
+// The hit counter clears on wake-up, but Nayuki loses a level on
+// sprite 1. A long combo may also reach its simulation limit while
+// she's still down. Finish only that knockdown, without attacking.
+bool Planner::CheckJam(Option& o, Clock::time_point deadline)
+{
+    constexpr int maxWakeFrames = 72;
+    while (!world_->Over()) {
+        float view[kObsDim];
+        View(side_, view);
+        int action = (int)lround(view[kOppAction]);
+        o.recovered = Recovering(action);
+        o.down = Lying(action);
+        if (!o.down)
+            break;
+        o.droppedJam = world_->Jam(1 - side_) < highJam_;
+        if (o.droppedJam || o.t - o.over >= maxWakeFrames)
+            break;
+        if (Clock::now() >= deadline || (budget_ > 0 && cost >= budget_))
+            return false;
+        uint8_t idle[2] = {};
+        if (!world_->Step(idle))
+            break;
+        ++o.t;
+        ++frames;
+        ++cost;
     }
     return true;
 }
@@ -384,8 +428,16 @@ void Planner::Choose(size_t done)
         tried.push_back(o.entry);
         dealt.push_back(o.dealt);
         ends.push_back(o.recovered ? 2 : o.down ? 1 : 0);
-        if (o.entry != kAirLink || o.last >= 0)
+        if (o.entry == kAirLink && o.last < 0)
+            continue;
+        if (highJam_) {
+            // Prefer a level loss within roughly one heavy hit of the
+            // best damage. A KO wins outright. Keep dealt[] in real HP.
+            constexpr float jamValue = 600;
+            worth[j] = o.dealt + (o.dealt >= hp0_ || o.droppedJam ? jamValue : 0);
+        } else {
             worth[j] = o.dealt + (o.down && !o.recovered ? ending : 0.0f);
+        }
     }
     for (size_t j = 0; j < n; j++) {
         if (!have[j])

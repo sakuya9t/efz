@@ -324,8 +324,11 @@ Neutral::Neutral(int character, int opponent, int level, uint32_t seed)
 void Neutral::Reset()
 {
     last = previousFoe = -1;
+    counterPlan = Counter::Undecided;
+    recoilReply = false;
     think = hold = dash = slip = guardPlan = specialWait = walk = grabButton = 0;
     reverse = punish = false;
+    reply2A = -1;
     shotHit = 0;
     command = buffered = grabFollow = 0;
     lastGuard = Back | Down;
@@ -365,6 +368,46 @@ int Neutral::RecoilGuard(const Exchange& e)
     if (std::min(e.strike, e.shot) <= 14)
         lastGuard = Back | (!e.height && (mask & kAttackGuardCrouch) ? Down : 0);
     return e.height ? Back : lastGuard;
+}
+
+int Neutral::RecoilCounter(const Exchange& e)
+{
+    const auto& l = levels[skill];
+    bool shot = e.shot < e.strike;
+    int contact = std::min(e.shot, e.strike);
+    if (contact > 6 || (!shot && seen < l.reaction)) {
+        counterPlan = Counter::Undecided;
+        return 0;
+    }
+    // ReadInput needs a fresh back edge. A previous RG may still be
+    // active, or in its 29-tick lockout when the reply is due.
+    int mask = shot ? e.shotMask : e.guardMask;
+    bool blockable = e.height ? mask != 0 : (mask & 3) != 0;
+    bool active = e.rgWindow >= 30 + 3 * contact;
+    bool rearm = e.rgWindow <= 3 * contact && (!e.heldHorizontal || contact >= 1);
+    bool rc = blockable && !e.guardLocked && (active || rearm);
+    const auto* r = e.recoilCancel && e.cancellable && !e.height && !shot &&
+                    e.distance < 82 && !e.invulnerable ? Available(styles[id], e) : nullptr;
+    if (counterPlan == Counter::Undecided) {
+        if (r && Chance(rc ? l.reversal / 2 : l.guard)) {
+            counterPlan = Counter::Reverse;
+            ++stats.reversals;
+        } else {
+            counterPlan = Chance(l.guard) ? Counter::Guard : Counter::Pass;
+        }
+    }
+    if (counterPlan == Counter::Pass)
+        return 0;
+    // StartCommand checks the actual cancel level. Keep the RC input
+    // underneath in case the move can't cancel into this reversal.
+    if (counterPlan == Counter::Reverse && r)
+        command = r->command;
+    if (!blockable || e.guardLocked)
+        return 0;
+    // Keep holding an expiring window. A sped-up attack may arrive early.
+    if (e.rgWindow < 30 && contact >= 1 && (e.heldHorizontal || e.rgWindow > 0))
+        return 0;
+    return RecoilGuard(e);
 }
 
 int Neutral::Guard(const Exchange& e)
@@ -790,12 +833,16 @@ void Neutral::ContinueGrab(const Exchange& e)
     command = grabFollow;
 }
 
-// Claim a fresh 2B or 214A hit. A negative reply yields this very frame to
+// Claim selected hits. A negative reply yields this very frame to
 // the combo player, which has continued watching throughout the sequence.
 int Neutral::ConfirmExNanase(const Exchange& e)
 {
     if (id != 12 || skill != 3)
         return -1;
+    // Cancel only the defensive 2A into B. Let the combo player take
+    // over as soon as 5B starts, with its input history still warm.
+    if (reply2A >= 0 && e.self == Ex::k2A && e.comboHits == 1 && e.connected)
+        return reply2A++ == kCpuLead ? B : 0;
     if (e.self == Ex::k2B && e.comboHits == 1 && e.connected) {
         if (e.foe != kHitStandLowMedium && e.foe != kHitCrouchMedium)
             return -1;
@@ -897,6 +944,10 @@ int Neutral::Decide(const Exchange& e)
         }
         buffered = 0;
     }
+    // If our RG reply was itself countered, take the RC and disengage.
+    // Repeating the jab here lets two rules CPUs trade RC indefinitely.
+    if ((recoil || released) && recoilReply)
+        return RecoilGuard(e);
     if (recoil || rising) {
         // RG can still be frozen when the command is first submitted.
         const auto* r = Available(styles[id], e);
@@ -926,6 +977,10 @@ int Neutral::Decide(const Exchange& e)
     if (rising || Guarding(e.self)) {
         int guard = Guard(e);
         return guard >= 0 ? guard : lastGuard;
+    }
+    if (e.recoilCounter && !Running(e.self, id)) {
+        dash = think = walk = slip = 0;
+        return RecoilCounter(e);
     }
     if (e.frozen)
         return 0;
@@ -1130,6 +1185,10 @@ int Neutral::Decide(const Exchange& e)
 uint8_t Neutral::Step(const Exchange& e)
 {
     command = kCmdNone;
+    if (!e.recoilCounter || e.self != last || e.foe != previousFoe)
+        counterPlan = Counter::Undecided;
+    if (e.self != Ex::k2A)
+        reply2A = -1;
     if ((id == 10 || id == 22) && skill == 3 && RollForJam(e)) {
         command = CNayuki::kCmd41236B;
         dash = think = walk = 0;
@@ -1202,6 +1261,18 @@ uint8_t Neutral::Step(const Exchange& e)
     if (std::min(e.strike, e.shot) > 14)
         guardPlan = 0;
     int input = Decide(e);
+    // Sleeping Nayuki often steps forward after a blocked 2A. The
+    // opening for a jab closes before a medium can become active.
+    if (skill == 3 && id == 12 && (other == 10 || other == 22) &&
+        last >= kGuardStandLight && last <= kGuardCrouchHeavy &&
+        (e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown) &&
+        !e.height && !e.otherHeight && e.distance <= 65 && command == kCmdNone &&
+        (input == B || input == (Down | B))) {
+        input = Down | A;
+        reply2A = 0;
+    }
+    if (e.self != last && !RG(e.self))
+        recoilReply = RG(last) && e.self >= kFirstCharacterAction;
     last = e.self;
     // A direct reversal can be armed while the guard animation is locked.
     if (RG(e.self) && !e.cancellable && command != kCmdNone)

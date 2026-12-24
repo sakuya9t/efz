@@ -74,6 +74,7 @@ struct Driver {
                   rules->exchangeSize == offsetof(agent::Exchange, comboHits) ||
                   rules->exchangeSize == offsetof(agent::Exchange, jam) ||
                   rules->exchangeSize == offsetof(agent::Exchange, foeHp) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, recoilCounter) ||
                   rules->exchangeSize == sizeof(agent::Exchange);
             if (!compatible)
                 throw std::runtime_error("incompatible CPU version (Exchange layout)");
@@ -83,7 +84,7 @@ struct Driver {
             planner = std::make_unique<agent::Planner>(policy, world, uint64_t(seed) + 1);
             planner->SetShare(e.level / 4.0f);
             planner->SetOwnLast(true);
-            planner->SetExNanaseAirRoute(rules && e.level == 4 && e.character == 12);
+            planner->SetExNanaseRules(rules && e.level == 4 && e.character == 12);
             player = std::make_unique<agent::Player>(policy, seed);
             player->SetPlanner(planner.get(), side, -1, -1);
             if (!player->Planning())

@@ -589,6 +589,93 @@ void TestRoutes()
     printf("routes: planned, played, dropped when the game is elsewhere or the plan late\n");
 }
 
+void TestJamRoutes()
+{
+    using efz::agent::Planner;
+    // A leaves the victim waking up, B deals more but allows air tech.
+    // The level only disappears two frames after the combo counter clears.
+    struct JamWorld : FakeWorld {
+        int level = 4;
+        int bonus = 0;
+        bool lose = true, grab = false, triedTech = false;
+        int Jam(int p) override
+        {
+            return p == 1 ? level - (lose && g.move == 5 && !g.hits && g.frame >= drop + 4) : 0;
+        }
+        bool Step(const uint8_t input[2]) override
+        {
+            triedTech |= input[1] == 0x12;
+            if (input[0] & 0x20)
+                g.hp -= bonus;
+            return FakeWorld::Step(input);
+        }
+        void View(int side, float* out) override
+        {
+            FakeWorld::View(side, out);
+            if (grab && g.move == 5 && g.hits)
+                out[18] = 0xfe;
+            out[66] = 10;
+            out[50] = g.hits ? 59 : g.move == 5 ? 0x60 : 0x9d;
+        }
+    } world;
+    Tiny t;
+    t.delay = 1;
+    t.table = {0x01, 0x10, 0x20};
+    t.bias = {10, 0, 0};
+    t.routes = {{0, 1, 0}, {0, 2, 0}};
+    efz::agent::Policy p;
+    std::string error;
+    auto file = TinyFile(t);
+    CHECK(p.Parse(file.data(), file.size(), &error));
+    Planner planner(&p, &world, 3);
+    planner.SetOwnLast(true);
+    world.g.hits = 1;
+    world.g.move = 6;
+    auto plan = [&](int expected, bool partial = false) {
+        float view[efz::agent::kObsDim], history[6] = {};
+        world.View(0, view);
+        world.triedTech = false;
+        // Pause at the first route's wake-up, then resume on its copy.
+        planner.SetBudget(world.drop + 2);
+        planner.Begin(0, 5, {0}, history, 0, true, view);
+        CHECK(!planner.Work(Planner::Clock::time_point::max()));
+        CHECK(world.g.frame == 0 && world.Jam(1) == world.level);
+        planner.SetBudget(partial ? 9 : 0);
+        bool done = planner.Work(Planner::Clock::time_point::max());
+        CHECK(done != partial);
+        if (!done)
+            CHECK(planner.Settle());
+        CHECK(planner.chosen >= 0 && planner.route.at(0) == expected);
+        CHECK(planner.best == 300 + world.bonus);
+        CHECK(planner.dealt[planner.chosen] == (expected == 1 ? 100 : 300 + world.bonus));
+        CHECK(world.g.frame == 0 && world.Jam(1) == world.level);
+    };
+    plan(2); // normal agent
+    CHECK(!world.triedTech);
+    planner.SetExNanaseRules(true);
+    plan(1);
+    CHECK(world.triedTech);
+    plan(1, true);
+    world.grab = true;
+    plan(2); // an escapable follow-up cannot guarantee a level loss
+    world.grab = false;
+    world.bonus = 600;
+    plan(2); // keep a much more damaging route
+    world.bonus = 0;
+    world.drop = 239; // wake-up starts on the very last simulated frame
+    plan(1);
+    world.drop = 2;
+    world.lose = false;
+    plan(2); // seeing a knockdown without a gauge change is insufficient
+    world.lose = true;
+    world.level = 3;
+    plan(2);
+    CHECK(!world.triedTech);
+    world.level = 9;
+    world.g.hp = 300;
+    plan(2); // finish the round
+}
+
 // Round 15b's replanning, and the chooser for a first plan late. The agent's own play is
 // A every frame (100 a frame); B deals 300 and is another move (6). Route 0: A x 4, then
 // B x 100; route 1: A x 3, then B x `tail`, joined where its B first hit (step 3, move 6).
@@ -854,6 +941,7 @@ int main()
     TestApi();
     TestAgent();
     TestRoutes();
+    TestJamRoutes();
     TestReplan();
     TestFormat();
     if (g_failures) {
