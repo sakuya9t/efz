@@ -46,10 +46,10 @@ const data = __MATRIX_DATA__;
 const el = id => document.getElementById(id);
 const pair = el('pair'), metric = el('metric'), grid = el('grid');
 const chars = data.chars;
-const agent = data.agent;
-if(agent)pair.add(new Option(agent.name+' vs all CPUs','all'));
+const fixed = data.fixed;
+if(fixed)pair.add(new Option(fixed.name+' vs all CPUs','all'));
 data.pairs.forEach(([a,b],i) => pair.add(new Option(a+' vs '+b,i)));
-el('note').textContent = 'First to '+data.rounds+' · '+data.seeds+' seed(s) per seat · Stage '+data.stage;
+el('note').textContent = (fixed ? fixed.char+' · ' : '')+'First to '+data.rounds+' · '+data.seeds+' seed(s) per seat · Stage '+data.stage;
 const pct = s => s.wins+s.losses ? 100*s.wins/(s.wins+s.losses) : null;
 const describe = s => s.wins+'W  '+s.losses+'L  ·  '+s.timeouts+' capped';
 function shade(cell,weight){
@@ -65,10 +65,10 @@ if(data.pairs.some(([a,b])=>a!==b)){
  const overview=el('overview'), versions=el('versions');
  overview.hidden=false;overview.open=data.pilots.length>2;
  const head=versions.createTHead().insertRow();
- const opponents=agent?data.pilots.slice(1):data.pilots;
+ const opponents=fixed?data.pilots.slice(1):data.pilots;
  title(head,'Opponent →');opponents.forEach(p=>title(head,p));
  const body=versions.createTBody();
- for(const a of agent?[agent.name]:data.pilots){
+ for(const a of fixed?[fixed.name]:data.pilots){
    const row=body.insertRow();title(row,a);
    for(const b of opponents){
      const cell=row.insertCell(), i=data.pairs.findIndex(p=>p[0]===a&&p[1]===b);
@@ -85,10 +85,10 @@ if(data.pairs.some(([a,b])=>a!==b)){
 function draw(){
  const all = pair.value==='all';
  const [a,b,total,cells] = data.pairs[all?0:pair.value];
- const columns = all ? data.pairs.filter(p=>p[0]===agent.name) : [];
- const compact = !all && (agent || data.mirrors || chars.length===1);
+ const columns = all ? data.pairs.filter(p=>p[0]===fixed.name) : [];
+ const compact = !all && (fixed || data.mirrors || chars.length===1);
  metric.hidden=!!compact;
- el('score').textContent = all ? agent.name+' · '+columns.reduce((n,p)=>n+p[2].matches,0)+' matches' :
+ el('score').textContent = all ? fixed.name+' · '+columns.reduce((n,p)=>n+p[2].matches,0)+' matches' :
    a === b ? total.matches+' self-play matches' :
    a+'   '+describe(total)+(pct(total)===null?'':'  ·  '+pct(total).toFixed(2)+'%');
  el('flip').disabled = all || a===b;
@@ -99,14 +99,14 @@ function draw(){
  if(all){
    title(head,'CPU character');columns.forEach(p=>title(head,p[1]));
  }else if(compact){
-   [agent?'CPU character':'Character','Win %','Openings Δ','Damage Δ','RG Δ','Routes Δ','W','L','Capped'].forEach(c=>title(head,c));
+   [fixed?'CPU character':'Character','Win %','Openings Δ','Damage Δ','RG Δ','Routes Δ','W','L','Capped'].forEach(c=>title(head,c));
  }else{
    title(head,'Opponent →');chars.forEach(c=>title(head,c,true));title(head,'All');
  }
  const body=grid.createTBody();
  for (const x of chars){
    const row=body.insertRow();title(row,x);
-   const key = !agent ? x+' '+x : a===agent.name ? agent.char+' '+x : x+' '+agent.char;
+   const key = !fixed ? x+' '+x : a===fixed.name ? fixed.char+' '+x : x+' '+fixed.char;
    const results = all ? columns.map(p=>p[3][key]) : compact ? Array(5).fill(cells[key]) : chars.map(y=>cells[x+' '+y]);
    if(!all && !compact){
      const sum={};
@@ -127,7 +127,7 @@ function draw(){
      const inspect=()=>{
        const prev=grid.querySelector('.active');if(prev)prev.classList.remove('active');
        cell.classList.add('active');
-       const label = agent ? (all?columns[j][1]+' · ':'')+key.replace(' ',' vs ') :
+       const label = fixed ? (all?columns[j][1]+' · ':'')+key.replace(' ',' vs ') :
          x+' vs '+(compact?x:(chars[j]||'all'));
        el('detail').textContent=label+'   ·   '+describe(s)+
         '   ·   Damage '+s.damage+' / '+s.opp_damage+'   ·   Openings '+s.openings+' / '+s.opp_openings+

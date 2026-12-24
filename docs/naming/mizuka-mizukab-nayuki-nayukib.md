@@ -64,9 +64,10 @@ with unk120) of unk118. Levels = gauge 1000/2000/3000.
 - Never entered: 0xd3-0xd6, 0x109, 0x12e (236236C on the ground starts nothing), 0x135-0x139
   (0x139 here: a 3000 self-heal, +10 HP a frame until full), 0x13c.
 
-### CNayuki (nayuki\, awake)
-- m_warmUp 0-9 (3 at the round's start): 5D 0x103 (and the stance's D 0x10f) +1; getting
-  up from a knockdown (shared 0x60) -1. DrawGauge draws anims[0x2c] and the digit
+### CNayuki (nayuki, asleep)
+- The jam gauge m_warmUp ranges from 0 to 9 and starts at 3.
+  5D (0x103) and the stance's D (0x10f) add one level. Getting
+  up from a knockdown (shared 0x60) removes one. DrawGauge draws anims[0x2c] and the digit
   anims[0x22 + m_warmUp] (the `PTRAT(&anims[n].frameCount + 0x114)` is anims[n + 0x22].frames).
   It raises walk speed (0.6 + 0.02 per level), skips frames of many moves, adds hits
   (j.B level/2 + 2, more 623C hops), air dashes (1 + (lvl > 2) + (lvl > 7)), the forward /
@@ -93,7 +94,7 @@ with unk120) of unk118. Levels = gauge 1000/2000/3000.
 - Never entered: 0xd3-0xd5, 0xfd, 0xfe, 0x100, 0x102, 0x107, 0x10b, 0x10e, 0x110, 0x111
   (0x110/0x111 are byte-identical copies of the used 0x115/0x116, 0x10e of 0x114).
 
-### CNayukiB (nayukiB\, asleep)
+### CNayukiB (nayukiB, awake)
 - Normals: 5A, 5B (70 px), 5C, 2A, 2B, 2C, j.A/B/C, dash A/B/C 0xe6-0xe8 and dash 2A/2B/2C
   0xe9-0xeb, throw 0xdc, air throw 0xf8. No D move.
 - 623A/B/C 0xfa/0xfb/0xfc(EX): jumping hits. 236A/B/C 0xfd-0xff: two hits in place (C is

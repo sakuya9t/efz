@@ -48,7 +48,8 @@ struct Driver {
     void* brain = nullptr;
     std::unique_ptr<agent::Planner> planner;
     std::unique_ptr<agent::Player> player;
-    bool handed = false, seen = false;
+    agent::JamSetup jamSetup = agent::JamSetup::None;
+    bool handed = false, seen = false, inCombo = false;
     uint8_t input = 0, played = 0, command = 0;
     float view[agent::kObsDim];
     int facing = 1, last = -1;
@@ -69,7 +70,11 @@ struct Driver {
             bool compatible = rules->step
                 ? rules->exchangeSize == offsetof(agent::Exchange, stepClear) ||
                   rules->exchangeSize == offsetof(agent::Exchange, cancellable)
-                : rules->exchangeSize == sizeof(agent::Exchange);
+                : rules->exchangeSize == offsetof(agent::Exchange, jabContact) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, comboHits) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, jam) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, foeHp) ||
+                  rules->exchangeSize == sizeof(agent::Exchange);
             if (!compatible)
                 throw std::runtime_error("incompatible CPU version (Exchange layout)");
             brain = rules->create(e.character, other, e.level, seed);
@@ -78,6 +83,7 @@ struct Driver {
             planner = std::make_unique<agent::Planner>(policy, world, uint64_t(seed) + 1);
             planner->SetShare(e.level / 4.0f);
             planner->SetOwnLast(true);
+            planner->SetExNanaseAirRoute(rules && e.level == 4 && e.character == 12);
             player = std::make_unique<agent::Player>(policy, seed);
             player->SetPlanner(planner.get(), side, -1, -1);
             if (!player->Planning())
@@ -93,24 +99,31 @@ struct Driver {
         CPlayer* q = fight->m_players[1 - side];
         facing = p->facing;
         played = Screen(agent::ControlsRead(p), facing);
-        bool hit = live && agent::ComboWindow(q);
-        if (hit && !handed)
+        bool hit = live && agent::ComboWindow(p, q, command);
+        if (hit && !inCombo)
             ++out.openings[side];
-        handed = hit;
+        inCombo = hit;
+        jamSetup = live && rules ? agent::TrackJamSetup(p, q, jamSetup) : agent::JamSetup::None;
+        bool offer = hit && rules && agent::CanConfirm(p, handed, jamSetup) &&
+                     (rules->exchangeSize >= offsetof(agent::Exchange, foeHp) ||
+                      (p->m_charId == 12 && rules->exchangeSize == offsetof(agent::Exchange, jam)));
         if (p->pattern != last && p->pattern >= kRecoilGuardStand && p->pattern <= kRecoilGuardAir)
             ++out.recoil[side];
         last = p->pattern;
-        bool neutral = live && !hit && rules;
-        p->m_cpu = trained || neutral || (hit && player) ? 0 : 1;
+        bool neutral = live && (!hit || offer) && rules;
         input = command = 0;
         if (neutral) {
-            auto e = agent::SeeExchange(p, q);
+            auto e = agent::SeeExchange(p, q, offer, jamSetup);
             uint8_t bits = rules->step ? rules->step(brain, &e)
                 : static_cast<const CpuVersionV2*>(rules)->decide(brain, &e, &command);
             input = Screen(bits, q->x > p->x ? 1 : -1);
-        } else if (brain) {
-            rules->reset(brain);
+            if (offer && !command)
+                neutral = false;
         }
+        handed = hit && !neutral;
+        p->m_cpu = trained || neutral || (handed && player) ? 0 : 1;
+        if (!neutral && brain)
+            rules->reset(brain);
     }
 
     uint8_t Choose(bool live, bool previousHit)

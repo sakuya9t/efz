@@ -92,6 +92,21 @@ constexpr Style styles[] = {
 
 static_assert(sizeof(styles) / sizeof(styles[0]) == kCharacters);
 
+// Maximum reliable 2B contact distance for 5C into 214A, in CharacterName
+// order. Each pair is standing/crouching. Awakening shortens 5C's travel
+// before the active frames end. Empty rows leave untested foes to the planner.
+constexpr int exRouteReach[][2][2] = {
+    {{93, 86}, {85, 79}}, {{83, 81}, {79, 74}}, {{85, 91}, {78, 78}},
+    {{91, 83}, {86, 75}}, {{86, 86}, {82, 80}}, {{81, 88}, {75, 80}},
+    {{79, 84}, {74, 82}}, {{87, 86}, {74, 76}}, {{92, 88}, {78, 77}},
+    {{99, 87}, {94, 82}}, {{92, 99}, {88, 86}}, {{83, 89}, {74, 86}},
+    {{93, 86}, {85, 79}}, {{84, 89}, {79, 86}}, {{84, 75}, {79, 63}},
+    {{88, 85}, {86, 79}}, {{84, 84}, {78, 79}}, {{82, 89}, {73, 84}},
+    {{83, 91}, {80, 86}}, {}, {{83, 83}, {78, 78}}, {{86, 84}, {82, 79}},
+    {}, {{89, 88}, {86, 83}}, {},
+};
+static_assert(sizeof(exRouteReach) / sizeof(exRouteReach[0]) == kCharacters);
+
 struct Skill {
     int think, jitter, reaction, guard, precise, punish, reversal;
 };
@@ -114,9 +129,131 @@ const Reversal* Available(const Style& s, const Exchange& e)
     return nullptr;
 }
 
+bool Knockdown(int action) { return action >= 0x60 && action <= 0x63; }
+
+// 5D adds a level on tick 82 but cannot guard until all 138 ticks finish.
+constexpr int jamFrames = 46;
+
+bool JamWindow(int wakeIn, int distance)
+{
+    // Reserve a frame for wake-up cancels, a 120 px poke and eight
+    // pixels of approach per frame of exposure.
+    int exposed = jamFrames + 1 - wakeIn;
+    return exposed <= 0 || distance >= 120 + 8 * exposed;
+}
+
+bool TradeDamageForJam(const Exchange& e)
+{
+    // No follow-up to give up after a tech or a distant send-off.
+    if (!e.comboHits || (e.jamSetup != JamSetup::None && e.distance >= 190))
+        return true;
+
+    // Reserve likely finishes for the planner. Early hits and an unused
+    // super or IC leave more damage available than a long juggle does.
+    int finish = (e.comboHits <= 4 ? 1800 : 900) + (e.power >= 1000 ? 600 : 0) +
+                 (e.rf ? 300 : 0);
+    if (e.foeHp <= finish || e.foeHp + e.hpLead <= 1200)
+        return false;
+
+    // How many levels are worth building at the cost of this extension?
+    // A life lead buys time to invest. Prefer cashing out our own meter,
+    // especially when we have a resource advantage.
+    int stock = e.power / 1000 + int(e.rf);
+    int theirs = e.foePower / 1000 + int(e.foeRF);
+    int limit = 4 + std::clamp(e.hpLead / 1200, -2, 2) + (e.comboHits >= 8);
+    limit -= std::min(2, stock);
+    limit += std::clamp(theirs - stock, -1, 1);
+    return e.jam <= std::min(6, limit);
+}
+
+bool CanEatJam(const Exchange& e, int seen)
+{
+    // A delayed object can be outside the 20-frame shot forecast.
+    if (e.jam < 0 || e.jam >= 9 || e.seal >= 2 || !e.cancellable || e.frozen ||
+        e.height || e.foeObject || std::min(e.strike, e.shot) <= jamFrames)
+        return false;
+    if (e.self > kCrouch && e.self != kLand && e.self != kStandUp && e.self != kCrouchDown)
+        return false;
+    if (e.jamSetup == JamSetup::Super && e.foe == kHitAirHigh)
+        return TradeDamageForJam(e);
+    // Mayu briefly leaves the floor during wake-up.
+    if (Knockdown(e.foe))
+        return JamWindow(e.wakeIn, e.distance);
+    // Confirm a pause or retreat, ignoring single idle frames on the
+    // way into a dash. The camera caps separation at about 280 px.
+    return !e.otherHeight && e.distance >= 250 && e.closing <= 0 && seen >= 4 &&
+           (e.foe == kStand || e.foe == kWalkBack || e.foe == kCrouch);
+}
+
+bool RollForJam(const Exchange& e)
+{
+    if (e.jam < 1 || e.jam >= 9 || e.seal >= 2 || e.height || !e.cancellable ||
+        e.foeObject || e.room < 190 || std::min(e.shot, e.strike) <= jamFrames)
+        return false;
+    // A high j.C ender gives time to leave instead of trapping the
+    // recovery. Keep low relaunches and guard a forward tech past us.
+    if (e.jamSetup == JamSetup::JumpC && !e.frozen &&
+        (e.self == kLand || e.self == kStandUp || e.self <= kCrouch)) {
+        if (e.foe == kAirRecoveryBack)
+            return e.otherHeight >= 150 && e.distance >= 135;
+        if (e.foe != kHitAir || !TradeDamageForJam(e))
+            return false;
+        // At close range the slow roll is still recovering if they
+        // delay their tech until we land.
+        if (e.distance < 100)
+            return e.jam >= 4 && e.otherHeight >= 180;
+        return e.otherHeight >= (e.jam >= 4 ? 120 : 165);
+    }
+    if (e.self != CNayuki::k5C)
+        return false;
+    if (e.blocked5C)
+        return e.jam >= 4 && e.foe >= kFirstGuard && e.foe < kGuardAir;
+    if (!e.connected || !e.comboHits || !TradeDamageForJam(e))
+        return false;
+    if (e.foe == kHitStandLowHeavy || e.foe == kHitCrouchHeavy)
+        return e.jam >= 4 && e.comboHits == 1;
+    if (e.foe != kHitAirLaunch)
+        return false;
+    // Estimate the best gap after rolling 185 px. Check again before 5D.
+    int roll = e.jam >= 4 ? 56 : 74 - e.jam;
+    return JamWindow(e.wakeIn - roll, std::min(280, 599 - e.room + 185));
+}
+
+// A low air dash can lock out RG against Mishio's 5C or Sayuri's
+// and Ayu's 2B. Keep EX Nanase free to block Ayu's 623 as well.
+bool SafeAirApproach(int skill, int id, int other, const Exchange& e)
+{
+    bool needsRG = other == 15 || other == 9 || (id == 12 && other == 1);
+    return skill < 3 || !needsRG || e.cover || e.otherHeight || e.recovery > 12 || Knockdown(e.foe);
+}
+
+bool SayuriShot(int action)
+{
+    return (action >= CSayuri::k236A && action <= CSayuri::k236C) ||
+           (action >= CSayuri::kAir236A && action <= CSayuri::kAir236C);
+}
+
 bool RG(int action) { return action >= 0xa8 && action <= 0xaa; }
 bool Guarding(int action) { return (action >= 0x96 && action <= 0x9c) || RG(action); }
-bool Knockdown(int action) { return action >= 0x60 && action <= 0x63; }
+
+// Each of these states reads the captive's first press independently.
+// A branch can be inferred only after the animation changes.
+using Ex = CEXNanase;
+constexpr struct { int state, a, b; } grabBranches[] = {
+    {Ex::kGrabHold, Ex::kGrabFollowA, Ex::kGrabFollowB},
+    {Ex::kGrabFollowA, Ex::kGrabFollowAA, Ex::kGrabFollowAB},
+    {Ex::kGrabFollowAA, Ex::kGrabFollowAAA, Ex::kGrabFollowAAB},
+    {Ex::kGrabFollowAB, Ex::kGrabFollowABA, Ex::kGrabFollowABB},
+};
+
+int GrabStage(int action)
+{
+    if (action == Ex::kGrabFollowA) return 0;
+    if (action == Ex::kGrabFollowAA) return 1;
+    if (action == Ex::kGrabFollowAB) return 2;
+    return -1;
+}
+
 bool Running(int action, int character)
 {
     return action == 0xa3 || (styles[character].dash == StepDash && action == 0xfa);
@@ -144,6 +281,30 @@ int Opener(const Style& s, int distance, int frames, bool low, int closing = 0)
     return best;
 }
 
+// Defensive RG gets the fastest jab that reaches before the next hit.
+// Keep the medium confirm preference in Opener for our own pressure.
+int RecoilJab(const Style& s, const Exchange& e)
+{
+    if (!e.cancellable || e.frozen || e.invulnerable || RG(e.foe))
+        return 0;
+    int contact = std::min(e.shot, e.strike);
+    if (e.height)
+        return e.distance < 60 && contact > 6 ? A : 0;
+
+    int jab = 0;
+    for (int i = 0; i < 2; ++i) {
+        const Poke& p = s.pokes[i];
+        int touch = e.jabContact[i];
+        if (!touch && e.distance <= p.reach)
+            touch = p.touch;
+        if (touch <= 0 || touch >= contact)
+            continue;
+        jab = i ? Down | A : A;
+        contact = touch;
+    }
+    return jab;
+}
+
 int Range(const Style& s)
 {
     int reach = 0;
@@ -163,9 +324,10 @@ Neutral::Neutral(int character, int opponent, int level, uint32_t seed)
 void Neutral::Reset()
 {
     last = previousFoe = -1;
-    think = hold = dash = slip = guardPlan = shotWait = 0;
+    think = hold = dash = slip = guardPlan = specialWait = walk = grabButton = 0;
     reverse = punish = false;
-    command = buffered = 0;
+    shotHit = 0;
+    command = buffered = grabFollow = 0;
     lastGuard = Back | Down;
 }
 
@@ -197,6 +359,14 @@ int Neutral::Dash(const Exchange& e, int direction, int frames)
     return e.heldHorizontal ? 0 : direction;
 }
 
+int Neutral::RecoilGuard(const Exchange& e)
+{
+    int mask = e.shot < e.strike ? e.shotMask : e.guardMask;
+    if (std::min(e.strike, e.shot) <= 14)
+        lastGuard = Back | (!e.height && (mask & kAttackGuardCrouch) ? Down : 0);
+    return e.height ? Back : lastGuard;
+}
+
 int Neutral::Guard(const Exchange& e)
 {
     const Skill& l = levels[skill];
@@ -204,12 +374,20 @@ int Neutral::Guard(const Exchange& e)
     bool projectile = e.shot < e.strike;
     if (contact > 14 || (!projectile && seen < l.reaction))
         return -1;
+    int mask = projectile ? e.shotMask : e.guardMask;
+    if (skill == 3 && e.height && mask && !(mask & kAttackGuardAir)) {
+        // Air block alone loses here. Rearm on a fresh back edge inside
+        // the 30-tick RG window, unless that would drop an existing guard.
+        if (!Guarding(e.self) && contact >= 2 &&
+            (contact > 8 || (e.heldHorizontal && e.rgWindow <= 3)))
+            return 0;
+        return Back;
+    }
     if (!guardPlan)
         guardPlan = Chance(l.precise) ? 2 : Chance(l.guard) ? 1 : -1;
     if (guardPlan < 0)
         return -1;
-    int mask = projectile ? e.shotMask : e.guardMask;
-    if (!mask && !e.height && e.seal < 3)
+    if (!(mask & 3) && !e.height && e.seal < 3)
         return Up | F;
     int guard = Back;
     if (!e.height && (mask & 2))
@@ -242,6 +420,9 @@ int Neutral::KaoriStep(const Exchange& e)
         // reaching with B at the end of the follow-up window.
         if (e.distance <= 64)
             return A;
+        if (skill == 3 && !e.otherHeight && e.distance >= 100 && e.distance <= 155 &&
+            e.stepFrame == 5 && contact > 5)
+            return C;
         return e.stepFrame == 6 && e.distance <= 88 ? B : 0;
     }
     // The second forward press starts a four-frame vulnerable startup.
@@ -262,18 +443,89 @@ int Neutral::KaoriStep(const Exchange& e)
     return --slip % 2 ? 0 : F;
 }
 
+int Neutral::Pressure(const Exchange& e)
+{
+    if (!walk)
+        return -1;
+    if (e.self > kCrouchDown || e.height || e.otherHeight || e.distance > 74 ||
+        e.invulnerable || RG(e.foe) || e.shot <= 8 || e.strike <= 6) {
+        walk = 0;
+        return -1;
+    }
+    // A throw needs the end of blockstun AND the end of throw protection.
+    // Check the gap each frame rather than walking through a jump or jab.
+    --walk;
+    if (walkThrow && e.distance < 29 && !e.protectedThrow && e.foe <= kCrouch) {
+        walk = 0;
+        return F | C;
+    }
+    if (e.foe >= kFirstCharacterAction || !walk || (!walkThrow && walk <= 7)) {
+        walk = 0;
+        return e.distance <= styles[id].pokes[0].reach ? A : -1;
+    }
+    return F;
+}
+
 int Neutral::Air(const Exchange& e)
 {
-    if (e.otherHeight && std::abs(e.height - e.otherHeight) < 42 && e.distance < 58 &&
-        !e.protectedThrow && !Guarding(e.foe) && !e.invulnerable)
-        return F | C;
     int dx = e.distance - 4 * e.closing;
     int dy = e.height - e.otherHeight - 4 * (e.fall - e.otherFall);
-    if (!e.invulnerable && dx < 79 && dy < 77 && dy > -48 &&
-        (e.otherHeight || e.fall >= 0 || Running(e.self, id)))
-        return dx < 42 ? A : (e.otherHeight ? B : C);
-    if (e.airDash && e.height > 42 && e.self < 0x32 && e.fall >= 0 && e.distance > 110 &&
-        !e.invulnerable && Chance(45))
+    if (skill == 3 && id == 9 && !specialWait && e.shotReady && e.cancellable &&
+        e.self <= kAirJumpBack && e.seal < 2 && e.shot > 18 && e.strike > 18 &&
+        !Knockdown(e.foe) && dx >= 135 && dx <= 300 && e.height >= 35 && e.fall >= 0) {
+        // A travels level, B curves down towards a grounded opponent.
+        specialWait = 84;
+        command = e.otherHeight > e.height + 15 ? kCmd236A : kCmd236B;
+        return 0;
+    }
+    if (skill == 3 && id == 5 && !specialWait && e.cancellable && e.seal < 2 &&
+        (e.self <= kFall || e.self == kAirJumpBack) && e.height >= 75 &&
+        !e.otherHeight && !e.invulnerable && e.shot > 18 && e.strike > 18) {
+        // A goes to the wall behind Mayu. RF C goes to the opposite
+        // wall, useful when the opponent is already in that corner.
+        if (e.room <= 135 && e.distance >= 84 && e.distance + e.room <= 270) {
+            specialWait = 180;
+            command = kCmd214A;
+            return 0;
+        }
+        if (e.rf && e.room >= 470 && e.distance <= 90 && e.fall >= 0) {
+            specialWait = 180;
+            command = kCmd214C;
+            return 0;
+        }
+    }
+    if (skill == 3 && id == 12 && !e.invulnerable) {
+        if (!e.cancellable)
+            return 0;
+        // EX j.B reaches 68–98 px above her feet. Reserve it for
+        // targets high enough at 9F. A covers level flight, C a descent.
+        int high = e.otherHeight - e.height + 9 * (e.fall - e.otherFall);
+        int gap = e.distance - 9 * e.closing;
+        if (e.otherHeight && high >= 32 && high <= 86 && gap >= 14 && gap <= 58 &&
+            e.strike > 9 && e.shot > 9)
+            return B;
+        if (dx >= 0 && dx < 58 && dy < 54 && dy > -35 &&
+            (e.otherHeight || e.fall >= 0))
+            return A;
+        if (dy >= 35 && dy < 80 && e.fall >= 0 && dx >= 0 && dx < 60)
+            return C;
+        if (dx < 85)
+            return 0;
+    } else {
+        // Some characters leave 66 for kFall between the last locked frame
+        // and the first frame that accepts j.A.
+        if (skill == 3 && (e.self == kAirDashForward || (e.self == kFall && age <= 1)) &&
+            !e.otherHeight && e.height <= 68 && !e.invulnerable && e.distance <= 90) {
+            if (!e.cancellable && age < 14)
+                return 0;
+            return dx < 48 ? A : B;
+        }
+        if (!e.invulnerable && dx < 79 && dy < 77 && dy > -48 &&
+            (e.otherHeight || e.fall >= 0 || Running(e.self, id)))
+            return dx < 42 ? A : (e.otherHeight ? B : C);
+    }
+    if (e.airDash && SafeAirApproach(skill, id, other, e) && e.height > 42 && e.self < 0x32 &&
+        e.fall >= 0 && e.distance > 110 && !e.invulnerable && Chance(45))
         return Dash(e, F, 3);
     return Hold(e.distance < 105 ? Back : 0, 3);
 }
@@ -287,22 +539,83 @@ int Neutral::Ground(const Exchange& e)
     bool corner = e.room < 58;
     bool advance = e.hpLead < -900 || e.cover || corner;
     bool canDash = !e.seal && !Running(e.self, id);
+    const bool vsMishio = skill == 3 && id == 12 && other == 15;
+    const bool vsSayuri = skill == 3 && id == 12 && other == 9;
+    const bool vsAyu = skill == 3 && id == 12 && other == 1;
     if (e.otherHeight) {
         // A rising 66 has a ground startup. Intercept its flight, and avoid
         // committing to a low check against it even before it leaves the floor.
         int landing = d - e.closing * 6;
         int height = e.otherHeight - e.otherFall * 6;
+        // At 10F, 2C can miss a descending Ayu or give her an air RG
+        // into j.A after tech. Air throws and dash intercepts stay available.
+        if (vsAyu && d < 125 && (e.foe == kFall || e.foe == CAyu::kJumpA ||
+                                 e.foe == kAirRecoveryForward || e.foe == kAirRecoveryBack))
+            return Back;
+        // 2B reaches out on a diagonal. Keep the higher 2C for steep
+        // approaches and let the earlier air-throw check handle close 66.
+        if (skill == 3 && id == 9 && !e.invulnerable && seen >= l.reaction &&
+            landing >= 58 && landing <= 106 && height >= 0 && height <= 57 &&
+            (e.otherFall > 0 || Running(e.foe, other))) {
+            ++stats.antiAir;
+            return Down | B;
+        }
         if (!e.invulnerable && landing < 88 && landing > -14 && height < 135 &&
             (e.otherFall >= 0 || Running(e.foe, other)) && seen >= l.reaction) {
             ++stats.antiAir;
-            return height < 45 && landing < 42 ? A : s.antiAir;
+            bool lowDash = skill == 3 && e.foe == kDashForward && height < 45 &&
+                           landing < s.pokes[0].reach;
+            return lowDash || (height < 45 && landing < 42) ? A : s.antiAir;
         }
         if (d < 60 && e.otherHeight > 120 && e.otherFall <= 0)
             return Hold(F, 5); // walk under
         return Hold(d < 125 ? Back : F, next);
     }
     if (Knockdown(e.foe)) {
-        if (d > reach + 58 && canDash && s.dash == Run && !e.wakeIn)
+        // Community EX Nanase setups take off around 38F before wake-up.
+        // The same jump lands on either side at about 80 and 100 px.
+        if (skill == 3 && id == 12 && e.foe == kLyingDown && e.wakeIn >= 36 &&
+            e.self <= kCrouch && e.cancellable && e.seal < 3 && e.shot > 20 && d <= 145) {
+            if (e.wakeIn <= 38 && d >= 68 && d <= 112)
+                return Up | F;
+            if (d > 104)
+                return F;
+            if (d < 76 && e.room >= 12)
+                return Back;
+            return 0;
+        }
+        // After an air throw, stay upright on landing so a crouch
+        // transition cannot eat the takeoff window.
+        if (skill == 3 && id == 9 && e.foe == kLyingDown &&
+            (e.self == kLand || e.self == kStandUp || e.self == kCrouchDown))
+            return d > 46 ? F : 0;
+        if (skill == 3 && id == 9 && e.self <= kCrouch && e.cancellable && e.shot > 18) {
+            if (e.foe == kKnockdown)
+                return d > 85 ? F : 0;
+            // 236A spawns 35 px ahead at 10F. At 97 px the accelerating
+            // star reaches their origin about 30F later. IC freezes both
+            // the opponent and the star while Sayuri recovers.
+            int arrival = 40 + (d - 97) / 4;
+            bool star = e.rf && e.shotReady && e.seal < 2 && !specialWait && d >= 75 && d <= 145;
+            if (star && e.wakeIn >= arrival - 3 && e.wakeIn <= arrival + 2) {
+                specialWait = 84;
+                command = kCmd236A;
+                return 0;
+            }
+            // A full jump travels about 82 px. With less time, walk
+            // closer for the short 66, which travels about 55 px.
+            if (!star && e.wakeIn >= 40 && e.wakeIn <= 42 && d >= 66 && d <= 117 && e.seal < 3)
+                return Up | F;
+            if (e.wakeIn >= 20 && e.wakeIn <= 26 && d >= 36 && d <= (e.cover ? 133 : 110) && canDash)
+                return Dash(e, F, 3);
+            if (e.wakeIn > 26) {
+                if (d < 40 && e.room >= 30)
+                    return Back;
+                return d > 46 ? F : 0;
+            }
+        }
+        if (!vsMishio && !vsSayuri && !vsAyu && d > reach + 58 && canDash && s.dash == Run &&
+            e.foe != kWakeUp)
             return Dash(e, F, 9);
         if (d > reach - 10)
             return Hold(F, 3);
@@ -319,6 +632,11 @@ int Neutral::Ground(const Exchange& e)
 
     bool rising = Running(e.foe, other) && styles[other].dash == Rise;
     if (rising && d < 124) {
+        // Ayu, Sayuri and Misuzu rise into throw range quickly. Leave
+        // the buttons free until we see their first airborne frame.
+        if ((other == 1 || other == 9 || other == 23) && d >= 65 && d < 110 &&
+            skill >= 2 && e.seal < 3 && HasAirThrow(id) && e.shot > 10)
+            return 0;
         ++stats.antiAir;
         return s.antiAir;
     }
@@ -327,10 +645,76 @@ int Neutral::Ground(const Exchange& e)
         return F | C;
     if (d < 51 && guardHabit >= 4 && e.foe < 4 && e.closing >= 0 && Chance(42))
         return Hold(F, 4);
+    // Probe with 5C at long range when the fast roll is available.
+    if (skill == 3 && (id == 10 || id == 22) && e.jam >= 4 && e.jam < 9 &&
+        e.self <= kCrouch && e.foe <= kCrouch && e.cancellable && e.seal < 2 &&
+        e.room >= 190 && !e.foeObject && d >= 115 && d <= 160 &&
+        e.closing >= 0 && e.closing <= 3 && e.shot > jamFrames)
+        return C;
+    if (skill == 3 && id == 12 && e.foe <= kCrouch && e.shot > 14) {
+        if (e.self == kDashForward && d <= 145) {
+            // Dash 2B is a check with a costly recovery. Run closer for
+            // dash 2A when we cannot cancel a blocked 2B.
+            if (d < 90)
+                return Down | A;
+            return e.rf ? Down | B : F;
+        }
+        // Maximum starting distance of 6C against stationary opponents
+        // in CharacterName order. Walking stops at startup, so project
+        // only the opponent's movement.
+        static constexpr int tip[][2] = {
+            {175, 188}, {183, 170}, {171, 178}, {177, 178}, {172, 186},
+            {182, 190}, {175, 172}, {175, 180}, {173, 176}, {174, 177},
+            {173, 186}, {171, 170}, {175, 188}, {175, 182}, {175, 183},
+            {174, 181}, {175, 175}, {174, 180}, {172, 182}, {175, 183},
+            {174, 174}, {175, 175}, {173, 186}, {179, 179}, {172, 182},
+        };
+        static_assert(sizeof(tip) / sizeof(tip[0]) == kCharacters);
+        int limit = tip[other][e.foe == kCrouch];
+        if (e.self <= kCrouch && e.cancellable && e.foe != kWalkBack) {
+            int gap = d - e.approach * 6;
+            bool edge = e.foe != kWalkForward && gap >= limit - 9;
+            if (gap <= limit && (edge || (e.rf && gap >= 115)) && Chance(edge ? 65 : 35))
+                return F | C;
+            // 214A's stationary hitbox appears at 20F. Catch a walk-in,
+            // leaving jump startup, airborne dashes and retreat alone.
+            if (e.foe == kWalkForward && e.approach > 0 && d >= 145 && d <= 195 &&
+                d - e.approach * 20 <= 138 && !specialWait && e.seal < 2 &&
+                e.shot > 25 && !e.cover && Chance(28)) {
+                specialWait = 120;
+                command = kCmd214A;
+                return 0;
+            }
+        }
+    }
     int budget = e.foe >= 0xc8 || e.closing >= 4 ? 6 : e.cover ? 18 : 12;
     int poke = Opener(s, d, budget, Chance(45), std::clamp(e.closing, -3, 6));
+    // Mishio's far 5B beats a simultaneous 2B. Take a short step and
+    // recheck. Punishes and RG replies are handled before this choice.
+    if (vsMishio && d >= styles[other].farAt && poke == (Down | B) && !e.cover)
+        return Hold(F, 2);
+    // Sayuri's 7F 2B outranges far B and beats a simultaneous 9F 2B.
+    // Walk into jab range with the option to guard on the next frame.
+    if (vsSayuri && !e.cover && d >= 65 && d <= 125 && (poke == B || poke == (Down | B)))
+        return F;
+    // Ayu's near B starts in 5F out to 69 px. Farther out her 5B
+    // reaches into both the startup of 2B and the recovery of a missed
+    // far B. Walk to 2A range without committing to a run.
+    if (vsAyu && !e.cover && (poke == B || poke == (Down | B)))
+        return d < 60 ? Down | A : F;
     if (poke && (advance || e.closing > 0 || d < 49 || Chance(72)))
         return poke;
+
+    // Mayu needs some runway to gain height before clinging to the wall.
+    // A running opponent can close the gap before she clears the ground.
+    if (id == 5 && e.foe == kWalkForward && e.room >= 20 && e.room < 80 &&
+        d >= 110 && d + e.room <= 250 &&
+        d - e.closing * 10 > 65 && !specialWait && e.seal < 2 && e.cancellable &&
+        e.shot > 18 && e.strike > 18 && Chance(40)) {
+        specialWait = 180;
+        command = kCmd214A;
+        return 0;
+    }
 
     // A short retreat just outside their fast normals invites a whiff. Don't
     // back into the corner or give up space when behind on life.
@@ -341,12 +725,23 @@ int Neutral::Ground(const Exchange& e)
         return Hold(Back, next + 2);
     }
     if (!e.cover && d > 148 && s.shot && e.shotReady && e.cancellable && e.seal < 2 &&
-        !shotWait && e.closing < 4 && Chance(advance ? 18 : 46)) {
-        shotWait = 84;
-        command = s.shot;
+        !specialWait && e.closing < 4 && Chance(advance ? 18 : 46)) {
+        specialWait = 84;
+        command = skill == 3 && id == 9 && e.foe == kCrouch ? kCmd236A : s.shot;
         return 0;
     }
-    if (d > reach + 28 && canDash && Chance(advance ? 80 : 52)) {
+    if (skill == 3 && e.self <= kCrouch && e.foe <= kCrouch && e.shot > 20) {
+        if (id == 5 && !specialWait && e.room < 95 && d >= 100 && d <= 175 &&
+            e.seal < 2 && Chance(35))
+            return Hold(Up | Back, 3);
+        if (canDash && e.airDash && SafeAirApproach(skill, id, other, e) && d >= 115 &&
+            d <= 170 && e.closing < 4 && Chance(e.cover ? 42 : 14))
+            return Hold(Up | F, 3);
+    }
+    // EX Nanase cannot brake for 60 ticks. Leave room for that travel
+    // plus Mishio's poke, even when behind on life. Walking keeps RG available.
+    if ((e.cover || (!vsSayuri && !vsAyu && (!vsMishio || d > 225))) && d > reach + 28 && canDash &&
+        Chance(advance ? 80 : 52)) {
         if (s.dash == Run)
             return Dash(e, F, std::clamp((d - reach) / 6, 4, 16));
         if (s.dash == StepDash || s.dash == Hop)
@@ -357,11 +752,100 @@ int Neutral::Ground(const Exchange& e)
             return Dash(e, F, std::clamp((d - 70) / 6, 10, 22));
     }
     if (e.seal < 3 && ((corner && d < 64 && Chance(36)) ||
-                       (d > 115 && !e.cover && Chance(12))))
+                       (d > 115 && !e.cover && SafeAirApproach(skill, id, other, e) && Chance(12))))
         return Hold(Up | F, 3);
     if (d > 40 || advance)
         return Hold(F, next);
     return Hold(Back | Down, next);
+}
+
+void Neutral::ContinueGrab(const Exchange& e)
+{
+    // The planner owns the initial hold. The A slam knocks the victim
+    // down and returns control before the next guess on sprite frame 10.
+    if (last != e.self) {
+        int prior = GrabStage(last);
+        if (e.self == Ex::kGrabEscaped && prior >= 0 && grabFollow)
+            escapedFollow[prior] = grabFollow;
+        grabFollow = 0;
+    }
+    int stage = GrabStage(e.self);
+    if (stage < 0 || (e.foe != kKnockdown && e.foe != kLyingDown) ||
+        e.power < 1000 || e.seal >= 2)
+        return;
+    // AA and AB debit the first bar on frame 1. Wait for the new balance.
+    if ((stage == 0 && e.stepFrame > 10) ||
+        (stage != 0 && (e.stepFrame < 2 || e.stepFrame > (stage == 1 ? 7 : 8))))
+        return;
+    if (!grabFollow) {
+        // Prefer AB for one bar, AAB or ABA for two. A successful escape
+        // shifts the next guess at that stage towards the other branch.
+        int a = stage == 0 ? int(kCmd236A) : int(Ex::kCmd236236A);
+        int b = stage == 0 ? int(kCmd236B) : int(Ex::kCmd236236B);
+        int oddsB = stage == 0 ? (e.power < 2000 ? 80 : 55) : (stage == 1 ? 65 : 25);
+        if (escapedFollow[stage])
+            oddsB = escapedFollow[stage] == a ? 80 : 20;
+        grabFollow = Chance(oddsB) ? b : a;
+    }
+    command = grabFollow;
+}
+
+// Claim a fresh 2B or 214A hit. A negative reply yields this very frame to
+// the combo player, which has continued watching throughout the sequence.
+int Neutral::ConfirmExNanase(const Exchange& e)
+{
+    if (id != 12 || skill != 3)
+        return -1;
+    if (e.self == Ex::k2B && e.comboHits == 1 && e.connected) {
+        if (e.foe != kHitStandLowMedium && e.foe != kHitCrouchMedium)
+            return -1;
+        int reach = exRouteReach[other][e.awakened][e.foe == kHitCrouchMedium];
+        if (!reach)
+            return -1;
+        if (e.distance > reach)
+            return F | C;
+        if (e.seal >= 2)
+            return -1;
+        shotHit = 3;
+        return C;
+    }
+    if (other == 1 && e.self == Ex::k214A && e.comboHits == 1 && e.foe == kHitBurn)
+        shotHit = 1;
+    if (!shotHit || e.seal >= 2)
+        return -1;
+    switch (e.self) {
+    case Ex::k5C:
+        if (e.connected && e.comboHits == 2)
+            command = kCmd214A;
+        return 0;
+    case Ex::k214A:
+        // The animation enables IC independently of its object's hit.
+        // The 2B route needs meter for the finisher. A raw hit leaves
+        // enough time to chase with dash B even without a super.
+        if (!e.rf || (shotHit == 3 && e.power < 1000) || e.seal)
+            return -1;
+        if (e.comboHits == shotHit && e.connected && e.foe == kHitBurn)
+            command = kCmd22C;
+        return 0;
+    case kInstantCharge:
+        // First forward tap, release, then tap again on leaving IC.
+        return e.freezeTicks > 3 && e.freezeTicks <= 6 ? F : 0;
+    case kStand:
+        return e.foe == kHitBurn ? F : -1;
+    case kDashForward:
+        // Hand off as soon as dash B starts so the combo player can
+        // link dash 2A. Starting it too close can miss the pickup.
+        if (shotHit == 1 && e.power < 1000)
+            return e.distance <= 94 ? B : F;
+        // A premature 662C can connect yet leave the super out of range.
+        return e.distance <= (e.awakened ? 74 : 81) ? Down | C : F;
+    case Ex::kDash2C:
+        if (e.connected && e.comboHits == shotHit + 1 && e.power >= 1000)
+            command = Ex::kCmd214214A;
+        return 0;
+    default:
+        return -1;
+    }
 }
 
 int Neutral::Decide(const Exchange& e)
@@ -369,12 +853,33 @@ int Neutral::Decide(const Exchange& e)
     const Skill& l = levels[skill];
     if (slip && (e.frozen || e.self > 3))
         slip = 0;
+    if (skill == 3 && id == 12) {
+        // On block both pokes need IC. On hit only 6C launches, and
+        // another 6C reaches before knockdown near the far wall.
+        int wall = 599 - e.room - e.distance;
+        bool protect = (e.self == Ex::k6C || e.self == Ex::kDash2B) && Guarding(e.foe);
+        bool launch = e.self == Ex::k6C && wall <= 55;
+        if ((e.rf && (protect || launch)) ||
+            (e.foe == kHitAirLaunch && e.self == kInstantCharge)) {
+            command = kCmd22C;
+            return 0;
+        }
+        if (e.foe == kHitAirLaunch && e.self == kStand)
+            return F | C;
+    }
     bool rising = e.self == 0x60;
     bool recoil = RG(e.self);
+    // An RG can expire between decisions without an attack or block.
+    bool released = RG(last) && (e.self <= kCrouch || e.self == kStandUp ||
+                                e.self == kCrouchDown || e.self == kFall);
     bool hit = e.self >= 0x32 && e.self <= 0x95;
     if (hit && !rising) {
         buffered = 0;
-        dash = think = 0;
+        dash = think = walk = 0;
+        // Hold reads only on sprite frame 2. FollowA resets its latch
+        // on frame 1. Release between presses to cover either startup.
+        if (grabButton)
+            return seen % 2 ? 0 : grabButton;
         if (e.tech && age % 2 == 0 && Chance(l.guard))
             return (e.room < 55 ? F : Back) | A;
         return 0;
@@ -402,39 +907,187 @@ int Neutral::Decide(const Exchange& e)
             command = buffered = r->command;
             return 0;
         }
-        if (recoil && age >= 16 && age % 2 == 0 && !e.invulnerable && e.shot > 5) {
-            if (e.height && e.distance < 60)
-                return A;
-            if (!e.height) {
-                int reply = Opener(styles[id], e.distance, 12, false);
-                if (reply)
-                    return reply;
-            }
-        }
-        if (recoil && age >= 18 && age <= 20 && !e.seal && !e.height &&
-            styles[id].dash == Run && e.distance > Range(styles[id]) && e.shot > 5)
-            return age == 19 ? 0 : F;
-        int guard = Guard(e);
-        return guard >= 0 ? guard : lastGuard;
     }
-    if (Guarding(e.self)) {
+    if (recoil || released) {
+        if (released || age >= 16) {
+            int jab = RecoilJab(styles[id], e);
+            // These single-hit pokes stay extended through 2B startup.
+            bool extended = (other == 15 && e.foe == CMishio::k5BFar) ||
+                            (other == 9 && e.foe == CSayuri::k2B);
+            if (skill == 3 && id == 12 && extended &&
+                e.spentStrike && jab && !e.height && !e.otherHeight &&
+                e.distance > 65 && e.distance <= 118 && e.strike > 9 && e.shot > 9)
+                return Down | B;
+            if (jab)
+                return jab;
+        }
+        return RecoilGuard(e);
+    }
+    if (rising || Guarding(e.self)) {
         int guard = Guard(e);
         return guard >= 0 ? guard : lastGuard;
     }
     if (e.frozen)
         return 0;
+    if (skill == 3 && id == 12 && e.self == kJumpForward && Knockdown(e.foe) &&
+        e.shot > 14) {
+        // Let the long active window overlap the first vulnerable frame.
+        // Keep moving across the opponent instead of air dashing early.
+        think = dash = 0;
+        return e.wakeIn && e.wakeIn <= 14 && e.height && e.fall >= 0 &&
+               e.distance <= 66 && e.cancellable ? C : 0;
+    }
+    if (skill == 3 && id == 9) {
+        if (e.self == CSayuri::k236A && e.stepFrame == 5 && e.cancellable &&
+            e.rf && !e.shotReady && Knockdown(e.foe)) {
+            command = kCmd22C;
+            return 0;
+        }
+        // j.B starts in 8F and stays active 8F. Let the jump or the
+        // short rising dash carry us across before the first active frame.
+        if (Knockdown(e.foe) && e.shot > 10 &&
+            (e.self == kJumpForward || e.self == kFall || e.self == kDashForward)) {
+            dash = think = 0;
+            // With a live star, a second 66 can switch sides before it
+            // arrives. The first tap is still in the 45-tick input history.
+            if (e.self == kDashForward && age == 10 && e.cover && e.airDash &&
+                e.room + e.distance < 569 &&
+                e.distance >= 40 && e.distance <= 95 && (e.distance > 77 || Chance(50)))
+                return F;
+            return e.foe == kWakeUp && e.wakeIn <= 10 && e.distance <= 78 &&
+                   e.cancellable && e.height ? B : 0;
+        }
+    }
+    if (skill == 3 && other == 9 && e.foe == CSayuri::k214Parry &&
+        seen >= l.reaction && e.shot > 10) {
+        dash = think = walk = 0;
+        if (e.height)
+            return Back;
+        if (e.self > kCrouch && e.self != kStandUp && e.self != kCrouchDown)
+            return 0;
+        // Walk into confirm range during the stance. Only press once
+        // the last parry frame has actually passed.
+        if (e.recovery && e.cancellable && !e.invulnerable) {
+            int poke = Opener(styles[id], e.distance, e.recovery - 1, false);
+            if (id == 12 && e.distance >= 50 && e.distance <= 99 && e.recovery > 9)
+                poke = Down | B;
+            if (poke) {
+                ++stats.punishes;
+                return poke;
+            }
+        }
+        return e.distance > 43 ? F : 0;
+    }
     if (styles[id].dash == StepDash) {
         int step = KaoriStep(e);
         if (step >= 0)
             return step;
     }
+    if (id == 5 && (e.self == CMayu::k214A || e.self == CMayu::k214C)) {
+        // Only the rebound takes follow-ups. Both dives stop the jump
+        // first. A falls almost vertically, B travels one pixel per pixel
+        // dropped. Aim at a grounded opponent's torso after the startup.
+        if (e.stepFrame < 16 || e.stepFrame > 19 || e.otherHeight || e.invulnerable ||
+            e.height < 65 || Guarding(e.foe) || Knockdown(e.foe))
+            return 0;
+        int gap = e.distance - e.approach * 10;
+        // Holding toward the opponent also reverses the dive after a cross-up.
+        if (gap >= 0 && gap <= 36)
+            return F | A;
+        if (skill == 3 && e.self == CMayu::k214A && e.height >= 130 &&
+            gap > 36 && gap <= 160)
+            return F | C;
+        return gap >= e.height - 52 && gap <= e.height + 10 ? F | B : 0;
+    }
+    if (skill == 3 && e.self == 0xcf && (id != 12 || e.otherHeight > e.height + 30) &&
+        e.height && e.cancellable &&
+        Guarding(e.foe) && !RG(e.foe) && e.distance <= 64)
+        return B;
     if (e.self >= 0xc8 && !Running(e.self, id))
         return 0;
+    // Release the buttons during jump startup. Holding C from a ground
+    // anti-air would consume the press needed by air 6C on takeoff.
+    bool recovering = e.foe == kAirRecoveryForward || e.foe == kAirRecoveryBack;
+    if (!e.height && e.self >= kJump && e.self <= kJumpBack &&
+        (e.foe == kDashForward || recovering))
+        return 0;
+    // Ayu's 2B requires air RG. Let Guard time the back edge even
+    // when we're close enough to attempt a throw. All three versions
+    // of her rising 623 and their projectiles permit ordinary air guard.
+    if (skill == 3 && id == 12 && other == 1 && e.height && !e.recovery &&
+        (e.foe == CAyu::k2B || e.foe == CAyu::k623A || e.foe == CAyu::k623B ||
+         e.foe == CAyu::k623C || e.foe == CAyu::kAir623C)) {
+        dash = think = 0;
+        if (e.foe != CAyu::k2B)
+            return Back;
+        int guard = Guard(e);
+        return guard >= 0 ? guard : 0;
+    }
+    // Take a clean throw before starting a normal or committing to guard.
+    // If the gap is still closing, recheck next frame instead of pressing C early.
+    if (e.airThrow == AirThrow::Press && e.strike > 2 && e.shot > 2) {
+        dash = think = 0;
+        return F | C;
+    }
+    if (e.airThrow == AirThrow::Wait && e.strike > 5 && e.shot > 5) {
+        dash = think = 0;
+        return 0;
+    }
+    // EX Nanase's running 2A starts in four frames. Catch the extended
+    // hurtbox on the first sight of 5A or far 5B. Mishio's 66A beats it.
+    if (skill == 3 && id == 12 && other == 15 && e.self == kDashForward &&
+        !seen && e.cancellable && !e.invulnerable && e.shot > 4 &&
+        ((e.foe == CMishio::k5A && e.strike == 5 && e.distance <= 116) ||
+         (e.foe == CMishio::k5BFar && e.strike == 6 && e.distance <= 133))) {
+        dash = think = 0;
+        return Down | A;
+    }
+    // Use the pushback of a blocked far B to catch Ayu's next check.
+    // At 105 px or closer the next B can interrupt 214A before it spawns.
+    if (skill == 3 && id == 12 && other == 1 && e.self <= kCrouch && e.cancellable &&
+        e.foe == CAyu::k5BFar && e.spentStrike && e.distance >= 112 && e.distance <= 132 &&
+        !e.height && !e.otherHeight && !e.invulnerable && e.shot > 25 && !e.cover &&
+        !specialWait && e.seal < 2) {
+        specialWait = 120;
+        command = kCmd214A;
+        return 0;
+    }
     // A threat can interrupt movement, even in the middle of 66.
     int guard = Guard(e);
     if (guard >= 0) {
-        think = dash = 0;
+        think = dash = walk = 0;
         return guard;
+    }
+    // Stars accelerate after spawning. Stay free to RG even before a
+    // projectile enters the short contact forecast, including air 236.
+    if (skill == 3 && other == 9 && id == 12 && e.distance > 65 &&
+        (SayuriShot(e.foe) || e.shot <= 20)) {
+        dash = think = walk = 0;
+        return e.height ? Back : Down;
+    }
+    if ((id == 10 || id == 22) && CanEatJam(e, seen)) {
+        dash = think = walk = 0;
+        return kInputD;
+    }
+    int pressure = Pressure(e);
+    if (pressure >= 0)
+        return pressure;
+    // Meet a rising 66 with a jump only when the throw can reach it.
+    bool intercept = e.foe == kDashForward && styles[other].dash == Rise && e.otherFall <= 0;
+    if (e.self <= kCrouch && e.seal < 3 && skill >= 2 && seen >= l.reaction &&
+        (intercept || (skill == 3 && recovering)) &&
+        (e.airThrow == AirThrow::Jump || e.airThrow == AirThrow::JumpForward)) {
+        ++stats.antiAir;
+        dash = think = 0;
+        return e.airThrow == AirThrow::Jump ? Up : Up | F;
+    }
+    // The normal six-frame anti-air check is too late for sleeping
+    // Nayuki's 2C. Interrupt walking as soon as a jump enters its arc.
+    if ((id == 10 || id == 22) && e.intercept2C && !e.invulnerable && e.cancellable &&
+        e.shot > 16 && e.strike > 15 && seen >= l.reaction) {
+        ++stats.antiAir;
+        think = dash = 0;
+        return Down | C;
     }
     if (!e.height && !e.otherHeight && punish && e.recovery && !e.invulnerable &&
         seen >= l.reaction && e.shot > 10) {
@@ -450,7 +1103,18 @@ int Neutral::Decide(const Exchange& e)
     }
     if (dash && taps > 0)
         return --taps ? dashDir : 0;
+    // Start the two taps while ascending so the second is above the
+    // character's air dash height threshold. Wait for the actual dash.
+    if (skill == 3 && !dash && e.self == kJumpForward && e.airDash &&
+        SafeAirApproach(skill, id, other, e) && e.height >= 28 && e.height <= 45 && e.fall < 0 &&
+        e.distance >= 88 && e.distance <= 160 && !e.otherHeight && !e.invulnerable &&
+        e.shot > 15 && e.strike > 12)
+        return Dash(e, F, 2);
     int stop = e.height ? 78 : Range(styles[id]) + 5;
+    // A short 66 for j.B starts inside normal poke range. Finish the
+    // second tap even when the opponent is already within reach.
+    if (skill == 3 && id == 9 && e.self <= kCrouch && e.foe == kLyingDown)
+        stop = 0;
     if (dash && (dashDir == Back || e.distance > stop)) {
         --dash;
         return dashDir;
@@ -466,24 +1130,60 @@ int Neutral::Decide(const Exchange& e)
 uint8_t Neutral::Step(const Exchange& e)
 {
     command = kCmdNone;
+    if ((id == 10 || id == 22) && skill == 3 && RollForJam(e)) {
+        command = CNayuki::kCmd41236B;
+        dash = think = walk = 0;
+        return 0;
+    }
+    if (e.comboHits) {
+        if (skill == 3 && (id == 10 || id == 22) && e.jamSetup == JamSetup::Super &&
+            CanEatJam(e, 0))
+            return kInputD;
+        int input = ConfirmExNanase(e);
+        if (input >= 0)
+            return uint8_t(input);
+        command = 0;
+        return 0;
+    }
+    shotHit = 0;
+    if (skill == 3 && id == 12)
+        ContinueGrab(e);
     ++stats.frames;
-    if (shotWait)
-        --shotWait;
+    if (specialWait)
+        --specialWait;
     if (e.self != last) {
         age = 0;
         if (Guarding(e.self) || Knockdown(e.self)) {
-            dash = think = 0;
+            dash = think = walk = 0;
             buffered = 0;
             reverse = Chance(levels[skill].reversal + (e.guard > 260 ? 20 : 0));
             stats.recoil += RG(e.self);
         }
         if (e.self >= 0xc8 && !Running(e.self, id))
             think = dash = 0;
-        last = e.self;
     } else {
         ++age;
     }
     if (e.foe != previousFoe) {
+        if (skill == 3 && other == 12) {
+            int nextButton = 0;
+            for (int i = 0; i < 4; ++i) {
+                const auto& branch = grabBranches[i];
+                if (previousFoe == branch.state) {
+                    bool escaped = e.foe == Ex::kGrabEscaped;
+                    grabA[i] += e.foe == branch.a || (escaped && grabButton == C);
+                    grabB[i] += e.foe == branch.b || (escaped && grabButton == B);
+                }
+                if (e.foe == branch.state)
+                    nextButton = Roll(grabA[i] + grabB[i] + 2) < grabB[i] + 1 ? B : C;
+            }
+            grabButton = nextButton;
+        }
+        if (skill == 3 && !walk && e.self == 0xcc && e.distance <= 55 &&
+            (e.foe == kGuardStandLight || e.foe == kGuardCrouchLight)) {
+            walk = 14;
+            walkThrow = Chance(40 + guardHabit * 5);
+        }
         seen = 0;
         guardPlan = 0;
         punish = e.foe >= 0xc8 && Chance(levels[skill].punish);
@@ -501,7 +1201,14 @@ uint8_t Neutral::Step(const Exchange& e)
     }
     if (std::min(e.strike, e.shot) > 14)
         guardPlan = 0;
-    return uint8_t(Decide(e));
+    int input = Decide(e);
+    last = e.self;
+    // A direct reversal can be armed while the guard animation is locked.
+    if (RG(e.self) && !e.cancellable && command != kCmdNone)
+        return RecoilGuard(e);
+    if (skill == 3 && id == 12 && e.self == kDashForward && !e.rf && input == (Down | B))
+        return Down | A;
+    return uint8_t(input);
 }
 
 } // namespace efz::agent

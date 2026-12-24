@@ -2,7 +2,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include "agent/exnanase_air.h"
 #include "agent/neutral.h"
+#include "agent/observe.h"
 #include "efz.h"
 
 using namespace efz::agent;
@@ -199,7 +201,1311 @@ void Movement()
     e.otherHeight = 84;
     e.distance = 36;
     e.foe = 5;
+    e.airThrow = AirThrow::Press;
     CHECK(guard.Step(e) == (F | C));
+}
+
+void AirThrows()
+{
+    for (int other : {1, 9, 23}) {
+        Neutral cpu(15, other, 4, 1);
+        auto e = Ground(90);
+        e.foe = kDashForward;
+        CHECK(cpu.Step(e) == 0); // wait for takeoff
+        e.otherHeight = 6;
+        e.otherFall = -4;
+        e.airThrow = AirThrow::JumpForward;
+        CHECK(cpu.Step(e) == (Up | F));
+        CHECK(cpu.stats.antiAir == 1);
+        e.self = kJumpForward;
+        e.cancellable = false;
+        e.airThrow = AirThrow::None;
+        CHECK(cpu.Step(e) == 0); // keep C released during jump startup
+        e.cancellable = true;
+        e.height = 14;
+        e.distance = 68;
+        e.airThrow = AirThrow::Wait;
+        CHECK(cpu.Step(e) == 0);
+        e.distance = 61;
+        e.foe = 0xcf;
+        e.strike = 4;
+        e.airThrow = AirThrow::Press;
+        CHECK(cpu.Step(e) == (F | C)); // closes into reach during startup
+        e.strike = 1;
+        CHECK(cpu.Step(e) != (F | C));
+        e.strike = 999;
+        e.distance = 36;
+        e.airThrow = AirThrow::None; // close but outside the projected box
+        CHECK(cpu.Step(e) != (F | C));
+    }
+
+    auto dash = Ground(70);
+    dash.foe = kDashForward;
+    Neutral jump(1, 1, 4, 3), sealed(1, 1, 4, 3), low(1, 5, 4, 3);
+    CHECK(jump.Step(dash) == 0);
+    CHECK(low.Step(dash) == (Down | B)); // Mayu's low arc
+    dash.seal = 3;
+    CHECK(sealed.Step(dash) == (Down | B));
+    dash.seal = 0;
+    dash.otherHeight = 9;
+    dash.otherFall = -4;
+    dash.airThrow = AirThrow::Jump;
+    CHECK(jump.Step(dash) == Up);
+
+    for (int tech : {kAirRecoveryForward, kAirRecoveryBack}) {
+        auto e = Ground(78);
+        e.foe = tech;
+        e.otherHeight = 90;
+        e.otherFall = -2;
+        e.airThrow = AirThrow::JumpForward;
+        Neutral chase(12, 1, 4, 3);
+        CHECK(chase.Step(e) != (Up | F));
+        CHECK(chase.Step(e) == (Up | F));
+        e.self = kJumpForward;
+        CHECK(chase.Step(e) == 0);
+        e.height = 63;
+        e.airThrow = AirThrow::Wait;
+        CHECK(chase.Step(e) == 0);
+        e.airThrow = AirThrow::Press;
+        CHECK(chase.Step(e) == (F | C));
+    }
+}
+
+void ExNanaseEscapes()
+{
+    using Ex = CEXNanase;
+    for (int id = 0; id < kCharacters; ++id) {
+        Neutral cpu(id, 12, 4, 7);
+        auto e = Ground(40);
+        e.self = kThrownDoubledOver;
+        for (int state : {Ex::kGrabHold, Ex::kGrabFollowA, Ex::kGrabFollowAA, Ex::kGrabFollowAB}) {
+            e.foe = state;
+            if (state == Ex::kGrabFollowAA || state == Ex::kGrabFollowAB)
+                e.self = kLyingDown;
+            int button = cpu.Step(e);
+            CHECK(button == B || button == C);
+            for (int t = 1; t < 30; ++t) {
+                CHECK(cpu.Step(e) == (t % 2 ? 0 : button));
+                CHECK(cpu.Command() == kCmdNone);
+            }
+        }
+        cpu.Reset();
+        e.foe = Ex::kGrabHold;
+        CHECK(cpu.Step(e) != 0);
+        e.foe = Ex::kGrabRelease;
+        CHECK(cpu.Step(e) == 0);
+        e.foe = Ex::kGrabHold;
+        Neutral other(id, 0, 4, 7);
+        CHECK(other.Step(e) == 0);
+    }
+    // The response learns from observed branches across handoffs.
+    for (bool b : {false, true}) {
+        Neutral cpu(1, 12, 4, 11);
+        auto e = Ground(40);
+        e.self = kThrownDoubledOver;
+        int correct = 0;
+        for (int i = 0; i < 50; ++i) {
+            e.foe = Ex::kGrabHold;
+            bool escaped = cpu.Step(e) == (b ? B : C);
+            correct += escaped;
+            e.foe = escaped ? Ex::kGrabEscaped : b ? Ex::kGrabFollowB : Ex::kGrabFollowA;
+            cpu.Step(e);
+            cpu.Reset();
+        }
+        CHECK(correct >= 40);
+    }
+}
+
+void ExNanaseFollowUps()
+{
+    using Ex = CEXNanase;
+    auto e = Ground(0);
+    e.self = Ex::kGrabFollowA;
+    e.foe = kKnockdown;
+    e.stepFrame = 9;
+    e.cancellable = false; // UpdatePattern reads the continuation directly
+    e.power = 999;
+    Neutral cpu(12, 1, 4, 7), lower(12, 1, 3, 7), other(0, 1, 4, 7);
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.power = 1000;
+    CHECK(lower.Step(e) == 0 && lower.Command() == kCmdNone);
+    CHECK(other.Step(e) == 0 && other.Command() == kCmdNone);
+    e.seal = 2;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.seal = 0;
+    e.foe = kAirRecoveryBack;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.foe = kLyingDown;
+    CHECK(cpu.Step(e) == 0);
+    int choice = cpu.Command();
+    CHECK(choice == kCmd236A || choice == kCmd236B);
+    e.stepFrame = 10;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == choice);
+    e.stepFrame = 11;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+
+    for (int stage : {Ex::kGrabFollowAA, Ex::kGrabFollowAB}) {
+        int switched = 0, a = 0;
+        for (int seed = 1; seed <= 100; ++seed) {
+            Neutral follow(12, 1, 4, seed);
+            e.self = stage;
+            e.power = 1999;
+            e.stepFrame = 1;
+            CHECK(follow.Step(e) == 0 && follow.Command() == kCmdNone);
+            e.power -= 1000;
+            e.stepFrame = 2;
+            CHECK(follow.Step(e) == 0 && follow.Command() == kCmdNone);
+            e.power = 1000;
+            e.stepFrame = stage == Ex::kGrabFollowAA ? 7 : 8;
+            CHECK(follow.Step(e) == 0);
+            int first = follow.Command();
+            CHECK(first == Ex::kCmd236236A || first == Ex::kCmd236236B);
+            a += first == Ex::kCmd236236A;
+            e.self = Ex::kGrabEscaped;
+            e.foe = kAirRecoveryBack;
+            CHECK(follow.Step(e) == 0 && follow.Command() == kCmdNone);
+            follow.Reset();
+            e.self = stage;
+            e.foe = kLyingDown;
+            follow.Step(e);
+            CHECK(follow.Command() == Ex::kCmd236236A || follow.Command() == Ex::kCmd236236B);
+            switched += follow.Command() != first;
+        }
+        CHECK(a > 0 && a < 100 && switched > 60);
+    }
+}
+
+void RecoilReplies()
+{
+    // Every character's defensive RG can jab, reverse or keep guarding.
+    // Vary distance through the normal, sweep and dash ranges.
+    for (int id = 0; id < kCharacters; ++id) {
+        for (int state : {kRecoilGuardStand, kRecoilGuardCrouch, kRecoilGuardAir}) {
+            for (int distance : {30, 50, 65, 78, 90, 105, 160}) {
+                Neutral cpu(id, 4, 4, distance);
+                auto e = Ground(distance);
+                e.self = state;
+                e.height = state == kRecoilGuardAir ? 40 : 0;
+                e.foe = CAkane::k5C;
+                e.recovery = 15;
+                for (int t = 0; t <= 42; ++t) {
+                    e.frozen = t < 20;
+                    e.cancellable = t >= 22;
+                    if (t == 42)
+                        e.self = e.height ? kFall : kStand;
+                    int input = cpu.Step(e);
+                    if (cpu.Command() != kCmdNone) {
+                        if (id == 0)
+                            CHECK(cpu.Command() == kCmd623A);
+                        if (e.cancellable)
+                            CHECK(input == 0);
+                    } else if (input & A) {
+                        CHECK(e.cancellable && (input == A || input == (Down | A)));
+                    } else {
+                        CHECK(input == Back || input == (Back | Down));
+                    }
+                    if (!e.cancellable)
+                        CHECK(input & Back);
+                }
+            }
+        }
+    }
+
+    auto reply = [](int distance, int strike, int shot = 999) {
+        Neutral cpu(12, 4, 4, 3);
+        auto e = Ground(distance);
+        e.self = kRecoilGuardCrouch;
+        e.foe = CAkane::k5C;
+        e.strike = strike;
+        e.shot = shot;
+        e.cancellable = false;
+        for (int t = 0; t < 22; ++t)
+            CHECK(cpu.Step(e) == (Back | Down));
+        e.cancellable = true;
+        return cpu.Step(e);
+    };
+    CHECK(reply(45, 5) == A);
+    CHECK(reply(65, 5) == (Down | A));
+    CHECK(reply(66, 15) == (Back | Down));
+    CHECK(reply(45, 4) == (Back | Down));
+    CHECK(reply(45, 8, 3) == (Back | Down));
+
+    // Mishio's extended far B can be jabbed beyond idle reach.
+    Neutral extended(12, 15, 4, 1);
+    auto far = Ground(100);
+    far.self = kRecoilGuardCrouch;
+    far.foe = CMishio::k5BFar;
+    far.cancellable = false;
+    for (int t = 0; t < 22; ++t)
+        extended.Step(far);
+    far.cancellable = true;
+    far.jabContact[0] = 4;
+    far.jabContact[1] = -1;
+    CHECK(extended.Step(far) == A);
+    far.spentStrike = true;
+    CHECK(extended.Step(far) == (Down | B));
+    far.shot = 9;
+    CHECK(extended.Step(far) == A);
+    far.shot = 999;
+    far.distance = 119;
+    CHECK(extended.Step(far) == A);
+    far.distance = 40;
+    far.jabContact[0] = -1;
+    CHECK(extended.Step(far) == (Back | Down));
+
+    // Once we are out of RG, the next independent punish can use B.
+    Neutral cpu(12, 4, 4, 1);
+    auto e = Ground(75);
+    e.self = kRecoilGuardStand;
+    e.foe = CAkane::k5C;
+    e.recovery = 12;
+    cpu.Step(e);
+    e.self = kStand;
+    CHECK(cpu.Step(e) == (Back | Down));
+    CHECK(cpu.Step(e) == B);
+}
+
+void RecoilDefence()
+{
+    // The second hit can land after the freeze but before RG cancels.
+    // Even a buffered RF reversal needs to keep the correct guard.
+    for (bool rf : {false, true}) {
+        Neutral cpu(12, 4, 4, 3);
+        auto e = Ground(65);
+        e.self = kRecoilGuardCrouch;
+        e.foe = CAkane::k5C;
+        e.cancellable = false;
+        e.rf = rf;
+        e.strike = 2;
+        for (int t = 0; t <= 21; ++t) {
+            e.frozen = t < 20;
+            CHECK(cpu.Step(e) == (Back | Down));
+        }
+        CHECK(cpu.Command() == (rf ? kCmd623C : kCmdNone));
+        e.guardMask = 1;
+        CHECK(cpu.Step(e) == Back);
+        e.cancellable = true;
+        e.self = kCrouch;
+        cpu.Step(e);
+        CHECK(cpu.Command() == (rf ? kCmd623C : kCmdNone));
+    }
+
+    auto air = Ground(70);
+    air.height = 48;
+    air.self = kFall;
+    air.foe = CMishio::k5C;
+    air.heldHorizontal = true;
+    air.guardMask = 3;
+    air.strike = 5;
+    Neutral cpu(12, 15, 4, 6);
+    cpu.Step(air);
+    CHECK(cpu.Step(air) == 0);
+    air.heldHorizontal = false;
+    air.strike = 4;
+    CHECK(cpu.Step(air) == Back);
+    air.heldHorizontal = true;
+    air.rgWindow = 57;
+    CHECK(cpu.Step(air) == Back);
+    air.shotMask = 3;
+    air.shot = 2;
+    air.rgWindow = 0;
+    CHECK(cpu.Step(air) == 0);
+    air.shot = 1;
+    CHECK(cpu.Step(air) == Back);
+}
+
+void ExNanaseSpacing()
+{
+    using Ex = CEXNanase;
+    int tips = 0, charges = 0, shots = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        auto poke = [seed](Exchange e) {
+            Neutral cpu(12, 1, 4, seed);
+            return cpu.Step(e);
+        };
+        auto e = Ground(183);
+        tips += poke(e) == (F | C);
+        e.foe = kCrouch;
+        CHECK(poke(e) != (F | C));
+        e.distance = 141;
+        e.self = kWalkForward;
+        CHECK(poke(e) != (F | C));
+        e.rf = true;
+        charges += poke(e) == (F | C);
+        e.self = kDashForward;
+        CHECK(poke(e) == (Down | B));
+        e.rf = false;
+        CHECK(poke(e) == F);
+        e.distance = 75;
+        CHECK(poke(e) == (Down | A));
+
+        for (int foe : {kWalkForward, kJumpForward, kDashForward, kWalkBack}) {
+            Neutral cpu(12, 1, 4, seed);
+            auto shot = Ground(165);
+            shot.foe = foe;
+            shot.approach = 2;
+            cpu.Step(shot);
+            if (cpu.Command() == kCmd214A) {
+                CHECK(foe == kWalkForward);
+                ++shots;
+            }
+        }
+        auto hop = Ground(135);
+        hop.self = kJumpForward;
+        hop.airDash = true;
+        hop.height = 32;
+        hop.fall = -8;
+        Neutral safe(12, 15, 4, seed);
+        CHECK(safe.Step(hop) != F);
+        hop.cover = true;
+        Neutral covered(12, 15, 4, seed);
+        CHECK(covered.Step(hop) == F);
+    }
+    CHECK(tips && charges && shots);
+
+    Neutral cpu(12, 1, 4, 1);
+    auto e = Ground(100);
+    e.frozen = true;
+    e.foe = kGuardCrouchHeavy;
+    for (int move : {Ex::k6C, Ex::kDash2B}) {
+        e.self = move;
+        e.rf = false;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+        e.rf = true;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+    }
+    e.foe = kStand;
+    e.room = 450;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.self = Ex::k6C;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+    e.foe = kHitAirLaunch;
+    e.self = kInstantCharge;
+    e.rf = false;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+    e.self = kStand;
+    e.frozen = false;
+    CHECK(cpu.Step(e) == (F | C) && cpu.Command() == kCmdNone);
+}
+
+void ExNanaseApproach()
+{
+    // Even with a life deficit, keep guard available as far 5B recovers.
+    auto dashes = [](int foe, int distance, bool cover = false, int level = 4) {
+        int count = 0;
+        for (int seed = 1; seed <= 64; ++seed) {
+            Neutral cpu(12, 15, level, seed);
+            auto e = Ground(distance);
+            e.foe = foe;
+            e.hpLead = -1200;
+            e.cover = cover;
+            if (foe == CMishio::k5BFar)
+                e.recovery = 2;
+            cpu.Step(e);
+            count += cpu.stats.dashes;
+        }
+        return count;
+    };
+    CHECK(!dashes(CMishio::k5BFar, 145));
+    CHECK(!dashes(kWalkForward, 225));
+    CHECK(dashes(kWalkForward, 226));
+    CHECK(dashes(kWalkForward, 150, true));
+    CHECK(dashes(kWalkForward, 150, false, 3));
+    CHECK(!dashes(kKnockdown, 260));
+    CHECK(!dashes(kLyingDown, 260));
+
+    // Leave 2B available for punishment or when a shot covers the approach.
+    auto e = Ground(105);
+    e.hpLead = -1200;
+    Neutral walking(12, 15, 4, 3);
+    CHECK(walking.Step(e) == F);
+    e.cover = true;
+    Neutral covered(12, 15, 4, 3);
+    CHECK(covered.Step(e) == (Down | B));
+    e.cover = false;
+    e.foe = CMishio::k5BFar;
+    e.recovery = 12;
+    Neutral punish(12, 15, 4, 3);
+    punish.Step(e);
+    CHECK(punish.Step(e) == (Down | B));
+
+    auto interrupt = [](int foe, int distance, int strike, int shot = 999) {
+        Neutral cpu(12, 15, 4, 3);
+        auto e = Ground(distance);
+        e.self = kDashForward;
+        e.foe = foe;
+        e.strike = strike;
+        e.shot = shot;
+        return cpu.Step(e);
+    };
+    CHECK(interrupt(CMishio::k5A, 105, 5) == (Down | A));
+    CHECK(interrupt(CMishio::k5BFar, 133, 6) == (Down | A));
+    CHECK(interrupt(CMishio::kDashA, 105, 3) != (Down | A));
+    CHECK(interrupt(CMishio::k5A, 105, 5, 3) != (Down | A));
+}
+
+void AgainstAyu()
+{
+    // No uncovered 2B or far 5B race. Allow a real whiff punish.
+    for (int seed = 1; seed <= 32; ++seed) {
+        auto e = Ground(95);
+        Neutral cpu(12, 1, 4, seed);
+        CHECK(cpu.Step(e) == F);
+        e.distance = 55;
+        CHECK(cpu.Step(e) == (Down | A));
+        e.distance = 150;
+        e.airDash = true;
+        for (int i = 0; i < 12; ++i)
+            CHECK(!(cpu.Step(e) & Up));
+        CHECK(cpu.stats.dashes == 0);
+    }
+    Neutral punish(12, 1, 4, 1);
+    auto e = Ground(95);
+    e.foe = CAyu::k5BFar;
+    e.recovery = 14;
+    punish.Step(e);
+    CHECK(punish.Step(e) == (Down | B));
+
+    // Start 214A after blocking the first far B, before Ayu can repeat it.
+    auto poke = Ground(118);
+    poke.self = kCrouch;
+    poke.foe = CAyu::k5BFar;
+    poke.spentStrike = true;
+    poke.recovery = 2;
+    auto response = [](Exchange e, int level = 4) {
+        Neutral cpu(12, 1, level, 1);
+        cpu.Step(e);
+        return cpu.Command();
+    };
+    CHECK(response(poke) == kCmd214A);
+    CHECK(response(poke, 3) != kCmd214A);
+    for (int d : {105, 111, 133}) {
+        auto unsafe = poke;
+        unsafe.distance = d;
+        CHECK(response(unsafe) != kCmd214A);
+    }
+    auto unsafe = poke;
+    unsafe.spentStrike = false;
+    CHECK(response(unsafe) != kCmd214A);
+    unsafe = poke;
+    unsafe.shot = 12;
+    CHECK(response(unsafe) != kCmd214A);
+    unsafe = poke;
+    unsafe.seal = 2;
+    CHECK(response(unsafe) != kCmd214A);
+
+    // Do not swing 2C under a descending Ayu, even after reaction time.
+    for (int action : {int(kFall), int(CAyu::kJumpA), int(kAirRecoveryForward),
+                       int(kAirRecoveryBack), int(kAirDashForward)}) {
+        Neutral defender(12, 1, 4, 1);
+        auto jump = Ground(64);
+        jump.foe = action;
+        jump.otherHeight = 110;
+        jump.otherFall = 4;
+        jump.closing = 3;
+        bool swung = false;
+        for (int frame = 0; frame < 6; ++frame) {
+            int reply = defender.Step(jump);
+            if (action != kAirDashForward)
+                CHECK(reply == Back);
+            swung |= reply == (Down | C);
+        }
+        CHECK(swung == (action == kAirDashForward));
+    }
+
+    // Re-arm RG for 2B. Do not try to throw the rising 623 or
+    // release ordinary air guard between its hits.
+    e = Ground(55);
+    e.self = kFall;
+    e.height = 50;
+    e.foe = CAyu::k2B;
+    e.strike = 6;
+    e.guardMask = 3;
+    e.heldHorizontal = true;
+    Neutral cpu(12, 1, 4, 1);
+    CHECK(cpu.Step(e) == 0);
+    e.heldHorizontal = false;
+    CHECK(cpu.Step(e) == Back);
+    e.rgWindow = 53;
+    e.strike = 1;
+    CHECK(cpu.Step(e) == Back);
+    e.guardMask = 7;
+    e.airThrow = AirThrow::Press;
+    e.strike = 5;
+    e.otherHeight = 38;
+    for (int move : {CAyu::k623A, CAyu::k623B, CAyu::k623C, CAyu::kAir623C}) {
+        e.foe = move;
+        CHECK(cpu.Step(e) == Back);
+    }
+}
+
+void ExNanaseAirButtons()
+{
+    auto choice = [](int height, int foeHeight, int fall, int foeFall) {
+        Neutral cpu(12, 1, 4, 1);
+        auto e = Ground(46);
+        e.self = kFall;
+        e.foe = foeHeight ? kFall : kStand;
+        e.height = height;
+        e.otherHeight = foeHeight;
+        e.fall = fall;
+        e.otherFall = foeFall;
+        return cpu.Step(e);
+    };
+    CHECK(choice(60, 60, 0, 0) == A);
+    CHECK(choice(60, 108, 0, 0) == B);
+    CHECK(choice(60, 108, 0, 5) != B);
+    CHECK(choice(73, 0, 2, 0) == C);
+}
+
+void AgainstSayuri()
+{
+    for (int seed = 1; seed <= 64; ++seed) {
+        Neutral cpu(12, 9, 4, seed);
+        auto e = Ground(100);
+        e.hpLead = -1500;
+        CHECK(cpu.Step(e) == F);
+        e.distance = 160;
+        for (int t = 0; t < 12; ++t)
+            CHECK(!(cpu.Step(e) & Up));
+        CHECK(cpu.stats.dashes == 0);
+    }
+
+    // Respect the startup even when there is no flying object yet.
+    for (int action : {CSayuri::k236A, CSayuri::k236B, CSayuri::k236C,
+                       CSayuri::kAir236A, CSayuri::kAir236B, CSayuri::kAir236C}) {
+        Neutral cpu(12, 9, 4, 1);
+        auto e = Ground(155);
+        e.foe = action;
+        e.otherHeight = action >= CSayuri::kAir236A ? 60 : 0;
+        CHECK(cpu.Step(e) == Down);
+        e.foe = kStand;
+        e.shot = 18;
+        CHECK(cpu.Step(e) == Down);
+        e.shot = 1;
+        CHECK(cpu.Step(e) == (Back | Down));
+    }
+    Neutral wait(12, 9, 4, 1);
+    auto e = Ground(50);
+    e.foe = CSayuri::k214Parry;
+    wait.Step(e);
+    CHECK(wait.Step(e) == F);
+    e.distance = 42;
+    for (int t = 0; t < 22; ++t)
+        CHECK(wait.Step(e) == 0);
+    CHECK(wait.Command() == kCmdNone);
+    e.recovery = 21;
+    CHECK(wait.Step(e) == B);
+    e.distance = 83;
+    CHECK(wait.Step(e) == (Down | B));
+    e.recovery = 8;
+    CHECK(wait.Step(e) == F);
+    e.recovery = 21;
+    e.shot = 1;
+    CHECK(wait.Step(e) == (Back | Down));
+
+    Neutral rg(12, 9, 4, 1);
+    e = Ground(98);
+    e.self = kRecoilGuardCrouch;
+    e.foe = CSayuri::k2B;
+    e.jabContact[0] = 4;
+    for (int i = 0; i < 16; ++i)
+        rg.Step(e);
+    CHECK(rg.Step(e) == A);
+    e.spentStrike = true;
+    CHECK(rg.Step(e) == (Down | B));
+    e.shot = 8;
+    CHECK(rg.Step(e) == A);
+}
+
+void ExNanaseJumpIn()
+{
+    for (int gap : {76, 100}) {
+        Neutral cpu(12, 1, 4, 1);
+        auto e = Ground(gap);
+        e.foe = kLyingDown;
+        e.invulnerable = true;
+        e.wakeIn = 39;
+        CHECK(cpu.Step(e) == 0);
+        e.wakeIn = 38;
+        CHECK(cpu.Step(e) == (Up | F));
+        e.self = kJumpForward;
+        e.height = 87;
+        e.distance = gap - 50;
+        e.foe = kWakeUp;
+        e.wakeIn = 15;
+        CHECK(cpu.Step(e) == 0);
+        e.wakeIn = 14;
+        e.fall = -2;
+        CHECK(cpu.Step(e) == 0);
+        e.fall = 1;
+        CHECK(cpu.Step(e) == C);
+    }
+    auto e = Ground(78);
+    e.foe = kLyingDown;
+    e.wakeIn = 38;
+    e.seal = 3;
+    Neutral sealed(12, 1, 4, 1);
+    CHECK(!(sealed.Step(e) & Up));
+    e.seal = 0;
+    e.shot = 1;
+    Neutral threatened(12, 1, 4, 1);
+    CHECK(threatened.Step(e) == (Back | Down));
+}
+
+void SayuriPressure()
+{
+    Neutral sayuri(9, 12, 4, 1);
+    auto e = Ground(95);
+    e.otherHeight = 63;
+    e.otherFall = 3;
+    e.foe = kFall;
+    sayuri.Step(e);
+    int intercept = 0;
+    for (int t = 0; t < 3 && !sayuri.stats.antiAir; ++t)
+        intercept = sayuri.Step(e);
+    CHECK(intercept == (Down | B) && sayuri.stats.antiAir == 1);
+
+    for (int height : {0, 100}) {
+        Neutral air(9, 12, 4, 1);
+        e = Ground(170);
+        e.self = kFall;
+        e.height = 65;
+        e.otherHeight = height;
+        CHECK(air.Step(e) == 0);
+        CHECK(air.Command() == (height ? kCmd236A : kCmd236B));
+        air.Reset();
+        e.shotReady = false;
+        air.Step(e);
+        CHECK(air.Command() == kCmdNone);
+    }
+
+    e = Ground(97);
+    e.foe = kLyingDown;
+    e.wakeIn = 40;
+    Neutral jump(9, 12, 4, 1);
+    CHECK(jump.Step(e) == (Up | F));
+    e.rf = true;
+    CHECK(sayuri.Step(e) == 0 && sayuri.Command() == kCmd236A);
+    e.self = CSayuri::k236A;
+    e.stepFrame = 4;
+    sayuri.Step(e);
+    CHECK(sayuri.Command() == kCmdNone);
+    e.stepFrame = 5;
+    sayuri.Step(e);
+    CHECK(sayuri.Command() == kCmdNone);
+    e.shotReady = false;
+    CHECK(sayuri.Step(e) == 0 && sayuri.Command() == kCmd22C);
+
+    Neutral cross(9, 12, 4, 1);
+    e = Ground(46);
+    e.foe = kLyingDown;
+    e.wakeIn = 25;
+    CHECK(cross.Step(e) == F);
+    CHECK(cross.Step(e) == 0);
+    CHECK(cross.Step(e) == F);
+    e.self = kFall;
+    e.foe = kWakeUp;
+    e.distance = 10;
+    e.height = 42;
+    e.invulnerable = true;
+    e.wakeIn = 11;
+    CHECK(cross.Step(e) == 0);
+    e.wakeIn = 10;
+    CHECK(cross.Step(e) == B);
+
+    // The second forward press uses the first 66's input history.
+    auto switchSide = [](bool cover, int room) {
+        Neutral cpu(9, 12, 4, 5);
+        auto dash = Ground(80);
+        dash.room = room;
+        dash.self = kDashForward;
+        dash.foe = kWakeUp;
+        dash.wakeIn = 14;
+        dash.height = 30;
+        dash.airDash = true;
+        dash.cover = cover;
+        for (int t = 0; t < 10; ++t)
+            CHECK(cpu.Step(dash) == 0);
+        return cpu.Step(dash);
+    };
+    CHECK(switchSide(true, 100) == F);
+    CHECK(switchSide(false, 100) == 0);
+    CHECK(switchSide(true, 519) == 0);
+}
+
+void ExNanaseConfirm()
+{
+    using Ex = CEXNanase;
+    Neutral cpu(12, 15, 4, 1);
+    auto hit = Ground(88);
+    hit.self = Ex::k2B;
+    hit.foe = kHitStandLowMedium;
+    hit.connected = hit.rf = true;
+    hit.power = 1000;
+    hit.comboHits = 1;
+    auto e = hit;
+    e.distance = 89;
+    CHECK(cpu.Step(e) == (F | C));
+    e.self = Ex::k6C;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+    e = hit;
+    e.foe = kHitCrouchMedium;
+    e.distance = 86;
+    CHECK(cpu.Step(e) == (F | C));
+    e.distance = 85;
+    CHECK(cpu.Step(e) == C);
+    cpu.Reset();
+    e.awakened = true;
+    CHECK(cpu.Step(e) == (F | C));
+    e.distance = 79;
+    CHECK(cpu.Step(e) == C);
+    cpu.Reset();
+    e.self = Ex::k5C;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+
+    // Keep the pad neutral through startup. Only cancel confirmed hits.
+    CHECK(cpu.Step(hit) == C && cpu.Command() == kCmdNone);
+    e = hit;
+    e.self = Ex::k5C;
+    e.connected = false;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.connected = true;
+    e.comboHits = 2;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214A);
+    e.self = Ex::k214A;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.comboHits = 3;
+    e.foe = kHitBurn;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+    e.self = kInstantCharge;
+    e.connected = e.rf = false;
+    e.freezeTicks = 6;
+    CHECK(cpu.Step(e) == F);
+    e.freezeTicks = 3;
+    CHECK(cpu.Step(e) == 0);
+    e.self = kStand;
+    e.freezeTicks = 0;
+    CHECK(cpu.Step(e) == F);
+    e.self = kDashForward;
+    e.distance = 100;
+    CHECK(cpu.Step(e) == F);
+    e.distance = 81;
+    CHECK(cpu.Step(e) == (Down | C));
+    e.awakened = true;
+    CHECK(cpu.Step(e) == F);
+    e.distance = 74;
+    CHECK(cpu.Step(e) == (Down | C));
+    e.self = Ex::kDash2C;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.connected = true;
+    e.comboHits = 4;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == Ex::kCmd214214A);
+    e.self = Ex::k214214Lv1;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+
+    for (bool rf : {false, true}) {
+        cpu.Reset();
+        CHECK(cpu.Step(hit) == C);
+        e = hit;
+        e.self = Ex::k214A;
+        e.rf = rf;
+        e.power = rf ? 999 : 1000;
+        e.comboHits = 2;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+    }
+    Neutral lower(12, 15, 3, 1);
+    CHECK(lower.Step(hit) == 0 && lower.Command() == 0);
+    Neutral unknown(12, 19, 4, 1);
+    CHECK(unknown.Step(hit) == 0 && unknown.Command() == 0);
+    hit.comboHits = 2;
+    CHECK(cpu.Step(hit) == 0 && cpu.Command() == 0);
+}
+
+void ExNanaseAirConfirm()
+{
+    using Ex = CEXNanase;
+    float view[kObsDim]{};
+    view[34] = 12;
+    view[18] = Ex::kJumpA;
+    view[30] = 1 / 30.0f;
+    view[39] = view[71] = 1;
+    CHECK(ExNanaseAirLink::Available(view));
+    view[33] = 1;
+    CHECK(!ExNanaseAirLink::Available(view));
+    view[33] = 0;
+    view[71] = 0;
+    CHECK(!ExNanaseAirLink::Available(view));
+    view[71] = 1;
+    view[30] = 2 / 30.0f;
+    CHECK(!ExNanaseAirLink::Available(view));
+
+    ExNanaseAirLink link{8, 12};
+    CHECK(link.Input(8, Ex::kJumpA, 1, false) == B);
+    CHECK(link.Input(10, Ex::kJumpB, 1, false) == 0);
+    CHECK(link.Input(16, Ex::kJumpB, 2, false) == (Up | F));
+    for (int t = 26; t < 38; ++t)
+        CHECK(link.Input(t, kAirJumpForward, 2, true) == 0);
+    CHECK(link.Input(38, kAirJumpForward, 2, true) == B);
+    CHECK(link.Input(39, Ex::kJumpB, 2, true) == 0);
+    CHECK(link.Input(50, Ex::kJumpB, 3, true) == C);
+    CHECK(link.Input(66, Ex::kJumpC, 4, true) == F);
+    CHECK(link.Input(90, kWalkForward, 4, false) == A);
+    CHECK(link.Input(93, Ex::k5A, 5, false) == B);
+    CHECK(link.Input(103, Ex::k5BClose, 5, false) == 0);
+    CHECK(link.Input(107, Ex::k5BClose, 6, false) == B);
+    CHECK(link.Input(120, Ex::k5BFar, 7, false) == (F | C));
+}
+
+void ExNanaseShotConfirm()
+{
+    using Ex = CEXNanase;
+    auto hit = Ground(120);
+    hit.self = Ex::k214A;
+    hit.foe = kHitBurn;
+    hit.rf = true;
+    hit.comboHits = 1;
+    Neutral cpu(12, 1, 4, 1);
+    for (int power : {0, 1000}) {
+        cpu.Reset();
+        auto e = hit;
+        e.power = power;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+        e.connected = true;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+        e.self = kInstantCharge;
+        e.connected = e.rf = false;
+        e.freezeTicks = 6;
+        CHECK(cpu.Step(e) == F);
+        e.freezeTicks = 3;
+        CHECK(cpu.Step(e) == 0);
+        e.freezeTicks = 0;
+        e.self = kStand;
+        CHECK(cpu.Step(e) == F);
+        e.self = kDashForward;
+        e.distance = 95;
+        CHECK(cpu.Step(e) == F);
+        e.distance = 94;
+        if (!power) {
+            CHECK(cpu.Step(e) == B);
+            e.self = Ex::kDashB;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+        } else {
+            CHECK(cpu.Step(e) == F);
+            e.distance = 81;
+            CHECK(cpu.Step(e) == (Down | C));
+            e.self = Ex::kDash2C;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+            e.connected = true;
+            e.comboHits = 2;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == Ex::kCmd214214A);
+        }
+    }
+    cpu.Reset();
+    // 214A sets attackResult even on a miss. Only a real hit can spend IC.
+    auto miss = hit;
+    miss.connected = true;
+    miss.comboHits = 0;
+    miss.foe = kGuardStandMedium;
+    CHECK(cpu.Step(miss) == 0 && cpu.Command() != kCmd22C);
+    hit.connected = true;
+    hit.rf = false;
+    CHECK(cpu.Step(hit) == 0 && cpu.Command() == 0);
+    cpu.Reset();
+    hit.rf = true;
+    hit.seal = 1;
+    CHECK(cpu.Step(hit) == 0 && cpu.Command() == 0);
+}
+
+void Pressure()
+{
+    int grabs = 0, jabs = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        Neutral cpu(12, 1, 4, seed);
+        auto e = Ground(42);
+        e.self = CEXNanase::k2A;
+        e.foe = kGuardCrouchLight;
+        e.frozen = true;
+        CHECK(cpu.Step(e) == 0);
+        e.self = kStand;
+        e.frozen = false;
+        e.protectedThrow = true;
+        CHECK(cpu.Step(e) == F);
+        e.self = kWalkForward;
+        e.foe = kCrouch;
+        e.distance = 25;
+        for (int t = 0; t < 10; ++t) {
+            e.protectedThrow = t < 8;
+            int input = cpu.Step(e);
+            if (input == (F | C)) {
+                CHECK(!e.protectedThrow);
+                ++grabs;
+                break;
+            }
+            if (input == A) {
+                ++jabs;
+                break;
+            }
+            CHECK(input == F);
+        }
+    }
+    CHECK(grabs && jabs && grabs + jabs == 100);
+
+    Neutral approach(12, 1, 4, 31);
+    auto e = Ground(135);
+    e.self = kJumpForward;
+    e.airDash = true;
+    e.height = 32;
+    e.fall = -8;
+    // Don't start the low air dash into Ayu's 2B without cover.
+    Neutral exposed(12, 1, 4, 31);
+    CHECK(exposed.Step(e) == 0 && exposed.stats.dashes == 0);
+    e.cover = true;
+    CHECK(approach.Step(e) == F);
+    CHECK(approach.Step(e) == 0);
+    e.height = 47;
+    CHECK(approach.Step(e) == F);
+    e.self = kAirDashForward;
+    e.airDash = false;
+    e.distance = 45;
+    e.cancellable = false;
+    CHECK(approach.Step(e) == 0);
+    e.self = kFall;
+    e.fall = 1;
+    e.cancellable = true;
+    CHECK(approach.Step(e) == A);
+    e.self = CEXNanase::kJumpA;
+    e.foe = kGuardStandLight;
+    CHECK(approach.Step(e) == 0);
+    e.foe = kGuardAir;
+    e.otherHeight = 90;
+    CHECK(approach.Step(e) == B);
+    e.foe = kRecoilGuardAir;
+    CHECK(approach.Step(e) == 0);
+}
+
+void NayukiJam()
+{
+    auto eat = [](Exchange e, int id = 10) {
+        Neutral cpu(id, 12, 4, 1);
+        return cpu.Step(e) == D && cpu.Command() == kCmdNone;
+    };
+    auto down = Ground(40);
+    down.foe = kKnockdown;
+    down.jam = 3;
+    down.wakeIn = 65;
+    CHECK(eat(down) && eat(down, 22) && !eat(down, 17));
+    auto e = down;
+    e.self = kStandUp;
+    e.jam = 8;
+    CHECK(eat(e));
+    e.jam = 9;
+    CHECK(!eat(e));
+    e = down;
+    e.foe = kLyingDown;
+    e.wakeIn = 40; // enough time to gain the level, too little to guard
+    CHECK(!eat(e));
+    e.distance = 220;
+    CHECK(eat(e));
+    e.foe = kWakeUp;
+    e.wakeIn = 8;
+    CHECK(!eat(e));
+    e = down;
+    e.foeObject = true;
+    CHECK(!eat(e));
+    e = down;
+    e.shot = 18;
+    CHECK(!eat(e));
+    e = down;
+    e.frozen = true;
+    CHECK(!eat(e));
+    e = down;
+    e.cancellable = false;
+    CHECK(!eat(e));
+    e = down;
+    e.seal = 2;
+    CHECK(!eat(e));
+    e = down;
+    e.height = 3;
+    CHECK(!eat(e));
+    auto idle = [](Exchange e) {
+        Neutral cpu(10, 12, 4, 1);
+        for (int i = 0; i < 4; ++i)
+            CHECK(cpu.Step(e) != D);
+        return cpu.Step(e) == D;
+    };
+    e = Ground(230);
+    e.jam = 0;
+    CHECK(!idle(e));
+    e.distance = 275;
+    CHECK(idle(e));
+    e.closing = 2;
+    CHECK(!idle(e));
+    e.closing = 0;
+    e.foe = kDashForward;
+    CHECK(!idle(e));
+    e.foe = CEXNanase::k214A;
+    CHECK(!idle(e));
+    e = down;
+    e.self = CNayuki::k5D;
+    CHECK(!eat(e));
+
+    auto roll = [](Exchange hit, int id = 10) {
+        Neutral cpu(id, 5, 4, 1);
+        return !cpu.Step(hit) && cpu.Command() == CNayuki::kCmd41236B;
+    };
+    auto hit = Ground(22);
+    hit.self = CNayuki::k5C;
+    hit.foe = kHitAirLaunch;
+    hit.otherHeight = 35;
+    hit.comboHits = 3;
+    hit.connected = hit.frozen = true;
+    hit.room = 240;
+    hit.wakeIn = 92;
+    hit.jam = 4;
+    CHECK(roll(hit) && roll(hit, 22) && !roll(hit, 17));
+    for (int level : {0, 3, 9}) {
+        e = hit;
+        e.jam = level;
+        CHECK(!roll(e));
+    }
+    e = hit;
+    e.wakeIn = 0; // can air recover before landing
+    CHECK(!roll(e));
+    e = hit;
+    e.room = 100;
+    CHECK(!roll(e));
+    e = hit;
+    e.foeObject = true;
+    CHECK(!roll(e));
+    e = hit;
+    e.cancellable = false;
+    CHECK(!roll(e));
+    e = hit;
+    e.connected = false;
+    CHECK(!roll(e));
+    e = hit;
+    e.self = CNayuki::k2C;
+    CHECK(!roll(e));
+
+    auto poke = Ground(150);
+    poke.room = 250;
+    poke.jam = 6;
+    Neutral high(10, 12, 4, 1);
+    CHECK(high.Step(poke) == C);
+    e = hit;
+    e.comboHits = 1;
+    CHECK(roll(e)); // a single 5C caught the opponent airborne
+    e.foe = kHitStandLowHeavy;
+    e.otherHeight = e.wakeIn = 0;
+    CHECK(roll(e));
+    e.power = 1000;
+    CHECK(!roll(e)); // keep the super route
+    e.comboHits = 0;
+    e.connected = false;
+    e.foe = kGuardCrouchHeavy;
+    e.blocked5C = true;
+    CHECK(roll(e));
+    e.jam = 3;
+    CHECK(!roll(e));
+    e.jam = 6;
+    e.foe = kRecoilGuardCrouch;
+    CHECK(!roll(e));
+
+    e = poke;
+    e.jam = 4;
+    e.self = kLand;
+    e.jamSetup = JamSetup::JumpC;
+    e.foe = kHitAir;
+    e.otherHeight = 180;
+    e.comboHits = 10;
+    CHECK(roll(e));
+    e.distance = 24;
+    e.jam = 3;
+    CHECK(!roll(e));
+    e.jam = 4;
+    CHECK(roll(e));
+    e.distance = 150;
+    e.otherHeight = 50;
+    CHECK(!roll(e)); // low enough to relaunch
+    e.comboHits = 0;
+    e.otherHeight = 200;
+    e.foe = kAirRecoveryBack;
+    CHECK(roll(e));
+    e.foe = kAirRecoveryForward;
+    CHECK(!roll(e));
+    e.foe = kAirRecoveryBack;
+    e.room = 50;
+    CHECK(!roll(e));
+
+    e = Ground(50);
+    e.self = kStandUp;
+    e.jamSetup = JamSetup::Super;
+    e.foe = kHitAirHigh;
+    e.otherHeight = 210;
+    e.comboHits = 14;
+    e.jam = 2;
+    CHECK(eat(e));
+    auto super = e;
+    e.foeObject = true;
+    CHECK(!eat(e));
+    e.foeObject = false;
+    e.jamSetup = JamSetup::None;
+    CHECK(!eat(e));
+
+    // Keep the same contact, varying just the incentive to interrupt.
+    e = hit;
+    e.foeHp = 5000;
+    e.jam = 5;
+    CHECK(!roll(e));
+    e.hpLead = 1500;
+    CHECK(roll(e));
+    e.rf = true;
+    CHECK(!roll(e));
+    e.foePower = 1000;
+    CHECK(!roll(e));
+    e.foeRF = true;
+    CHECK(roll(e));
+    e.hpLead = -1500;
+    CHECK(!roll(e));
+    e = super;
+    e.foeHp = 600;
+    CHECK(!eat(e));
+    e.foeHp = 5000;
+    e.hpLead = -4000;
+    CHECK(!eat(e));
+    e.hpLead = 2000;
+    e.jam = 7;
+    CHECK(!eat(e));
+    e.distance = 260; // already out of follow-up range
+    CHECK(eat(e));
+    e = down;
+    e.jam = 8;
+    e.foeHp = 500;
+    e.power = 3000;
+    e.rf = true;
+    CHECK(eat(e)); // no damage left to trade
+    // An opponent who chased the roll can still stop the 5D attempt.
+    for (bool chased : {false, true}) {
+        Neutral cpu(10, 5, 4, 1);
+        cpu.Step(hit);
+        CHECK(cpu.Command() == CNayuki::kCmd41236B);
+        e = Ground(260);
+        e.jam = 4;
+        e.self = CNayuki::k41236B;
+        CHECK(cpu.Step(e) != D);
+        e.self = kStandUp;
+        e.foe = chased ? kDashForward : kLyingDown;
+        e.wakeIn = chased ? 0 : 38;
+        CHECK((cpu.Step(e) == D) == !chased);
+    }
+}
+
+void NayukiAntiAir()
+{
+    // The swing must interrupt walking early, even on the way up.
+    auto jump = Ground(92);
+    jump.foe = kJumpForward;
+    jump.otherHeight = 54;
+    jump.otherFall = -6;
+    jump.intercept2C = true;
+    for (int id : {10, 22, 17}) {
+        Neutral cpu(id, 1, 4, 1);
+        CHECK(cpu.Step(jump) != (Down | C)); // reaction delay
+        CHECK((cpu.Step(jump) == (Down | C)) == (id != 17));
+    }
+    auto check = [](Exchange e) {
+        Neutral cpu(10, 1, 4, 1);
+        cpu.Step(e);
+        CHECK(cpu.Step(e) != (Down | C));
+    };
+    auto e = jump;
+    e.strike = 9;
+    check(e);
+    e = jump;
+    e.intercept2C = false;
+    check(e);
+    e = jump;
+    e.invulnerable = true;
+    check(e);
+    e = jump;
+    e.cancellable = false;
+    check(e);
+    e = jump;
+    e.shot = 12;
+    check(e);
+}
+
+void MayuWall()
+{
+    auto dive = Ground(90);
+    dive.self = CMayu::k214A;
+    dive.height = 100;
+    Neutral cpu(5, 1, 4, 3);
+    dive.stepFrame = 15;
+    CHECK(cpu.Step(dive) == 0); // still clinging
+    dive.stepFrame = 16;
+    CHECK(cpu.Step(dive) == (F | B));
+    dive.distance = 52;
+    dive.approach = 3;
+    CHECK(cpu.Step(dive) == (F | A));
+    dive.otherHeight = 70;
+    CHECK(cpu.Step(dive) == 0);
+    dive.otherHeight = 0;
+    dive.stepFrame = 20;
+    CHECK(cpu.Step(dive) == 0); // too late
+    dive.stepFrame = 18;
+    dive.distance = 90;
+    dive.height = 180;
+    dive.approach = 0;
+    CHECK(cpu.Step(dive) == (F | C));
+    dive.self = CMayu::k214C;
+    dive.distance = 25;
+    CHECK(cpu.Step(dive) == (F | A));
+
+    auto jump = Ground(135);
+    jump.self = kJumpBack;
+    jump.room = 60;
+    jump.height = 98;
+    Neutral wall(5, 1, 4, 3);
+    CHECK(wall.Step(jump) == 0 && wall.Command() == kCmd214A);
+    jump.room = 530;
+    jump.distance = 60;
+    jump.self = kFall;
+    wall.Reset();
+    wall.Step(jump);
+    CHECK(wall.Command() != kCmd214C);
+    jump.rf = true;
+    wall.Reset();
+    CHECK(wall.Step(jump) == 0 && wall.Command() == kCmd214C);
+
+    int starts = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        auto e = Ground(155);
+        e.foe = kWalkForward;
+        e.closing = 2;
+        Neutral mid(5, 1, 4, seed), corner(5, 1, 4, seed);
+        mid.Step(e);
+        CHECK(mid.Command() != kCmd214A);
+        e.room = 40;
+        auto retreat = e;
+        retreat.foe = kWalkBack;
+        Neutral chase(5, 1, 4, seed);
+        chase.Step(retreat);
+        CHECK(chase.Command() != kCmd214A);
+        auto run = e;
+        run.foe = kDashForward;
+        Neutral rushed(5, 0, 4, seed);
+        rushed.Step(run);
+        CHECK(rushed.Command() != kCmd214A);
+        corner.Step(e);
+        if (corner.Command() == kCmd214A) {
+            ++starts;
+            corner.Step(e);
+            CHECK(corner.Command() != kCmd214A);
+        }
+    }
+    CHECK(starts > 0 && starts < 100);
 }
 
 void KaoriStep()
@@ -227,6 +1533,9 @@ void KaoriStep()
     CHECK(cpu.Step(e) == A);
     e.distance = 78;
     CHECK(cpu.Step(e) == 0);
+    e.distance = 130;
+    CHECK(cpu.Step(e) == C);
+    e.distance = 78;
     e.stepFrame = 6;
     CHECK(cpu.Step(e) == B);
     e.self = 0xfb;
@@ -323,6 +1632,25 @@ int main()
     Reversals();
     Shots();
     Movement();
+    AirThrows();
+    ExNanaseEscapes();
+    ExNanaseFollowUps();
+    RecoilDefence();
+    RecoilReplies();
+    ExNanaseSpacing();
+    ExNanaseApproach();
+    AgainstAyu();
+    ExNanaseAirButtons();
+    AgainstSayuri();
+    ExNanaseJumpIn();
+    SayuriPressure();
+    ExNanaseConfirm();
+    ExNanaseAirConfirm();
+    ExNanaseShotConfirm();
+    Pressure();
+    NayukiJam();
+    NayukiAntiAir();
+    MayuWall();
     KaoriStep();
     Punish();
     AllCharacters();

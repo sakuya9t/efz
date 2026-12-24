@@ -9,6 +9,12 @@ class CPlayer;
 
 namespace efz::agent {
 
+enum class AirThrow : uint8_t { None, Jump, JumpForward, Wait, Press };
+
+constexpr bool HasAirThrow(int id) { return id != 19 && id != 24; } // except Kanna and Mizuka
+
+enum class JamSetup : uint8_t { None, JumpC, Super };
+
 struct Exchange {
     int self = 0, foe = 0; // action numbers
     int distance = 0, closing = 0, room = 0; // pixels, pixels/frame, space behind us
@@ -20,18 +26,34 @@ struct Exchange {
     int rgWindow = 0; // ticks, 60..30 active, 29..1 lockout
     int strike = 999, shot = 999; // predicted contact, frames
     int recovery = 0; // after the last active box
-    int guardMask = 3, shotMask = 3; // stand = 1, crouch = 2
-    int wakeIn = 0; // opponent rising
+    int guardMask = 7, shotMask = 7; // stand = 1, crouch = 2, air = 4
+    int wakeIn = 0; // frames to first control after knockdown
     // Appended so earlier CPU snapshots can still consume the original prefix.
     bool stepClear = false; // Kaori's low step clears the predicted attack boxes
     int stepFrame = 0; // current animation frame, unaffected by hitstop
     bool cancellable = true; // current frame permits a command (v2)
+    bool intercept2C = false; // projected into sleeping Nayuki's anti-air
+    int8_t approach = 0; // opponent's approach for Mayu and EX Nanase, -3 to 3 px/frame
+    AirThrow airThrow = AirThrow::None; // projected against the opponent's push box
+    int jabContact[2] = {}; // RG 5A/2A in frames, -1 misses, 0 uses the style table
+    int comboHits = 0; // positive only when offering a hit to the rules before handoff
+    int freezeTicks = 0;
+    bool connected = false, spentStrike = false, awakened = false;
+    int jam = -1; // sleeping Nayuki's 0..9 gauge
+    bool foeObject = false; // even a delayed projectile can interrupt 5D
+    JamSetup jamSetup = JamSetup::None;
+    bool blocked5C = false;
+    int foeHp = 9999, foePower = 0;
+    bool foeRF = false;
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
 constexpr int kCpuLead = 8;
-bool ComboWindow(CPlayer* victim);
-Exchange SeeExchange(CPlayer* self, CPlayer* foe);
+bool ComboWindow(CPlayer* player, CPlayer* victim, uint8_t previousCommand);
+JamSetup TrackJamSetup(CPlayer* player, CPlayer* foe, JamSetup previous);
+bool CanConfirm(CPlayer* player, bool handed, JamSetup setup);
+Exchange SeeExchange(CPlayer* self, CPlayer* foe, bool confirm = false,
+                     JamSetup setup = JamSetup::None);
 // After the game reads both pads, before ProcessInput. Zero leaves the parser
 // untouched (stock, agents, combos and old snapshots). Returns the override
 // actually applied, for deterministic fight records.
@@ -42,6 +64,7 @@ public:
     Neutral(int character, int opponent, int level, uint32_t seed);
     uint8_t Step(const Exchange& e);
     // Alongside the pad byte, a special to give StartCommand this frame.
+    // On a combo offer, zero hands the frame back to the combo player.
     // kCmdNone leaves movement commands intact and rejects stray specials.
     uint8_t Command() const { return command; }
     void Reset(); // round boundary or combo handoff
@@ -53,9 +76,19 @@ private:
     int id, other, skill;
     uint32_t rng;
     int last = -1, previousFoe = -1, age = 0, seen = 0;
-    int think = 0, hold = 0, shotWait = 0, guardHabit = 0, rushHabit = 0;
+    int think = 0, hold = 0, specialWait = 0, guardHabit = 0, rushHabit = 0;
     int dash = 0, dashDir = 0, taps = 0, guardPlan = 0, lastGuard = 6;
     int slip = 0; // inputs left to complete Kaori's defensive 66
+    int walk = 0; // remaining approach frames after a blocked 2A
+    bool walkThrow = false;
+    int shotHit = 0; // EX Nanase 214A is hit 1 in neutral or hit 3 after 2B, 5C
+    // EX Nanase's four opportunities to guess. Keep branch counts across
+    // combo handoffs, like the other opponent habits.
+    int grabA[4] = {}, grabB[4] = {};
+    int grabButton = 0;
+    // Attacking as EX Nanase. Remember the last escaped continuation
+    // separately for A, AA and AB. Never inspect the captive's inputs.
+    uint8_t grabFollow = 0, escapedFollow[3] = {};
     bool reverse = false, punish = false;
     uint8_t command = 0, buffered = 0;
 
@@ -64,9 +97,13 @@ private:
     int Hold(int input, int frames);
     int Dash(const Exchange& e, int direction, int frames);
     int Guard(const Exchange& e);
+    int RecoilGuard(const Exchange& e);
     int KaoriStep(const Exchange& e);
+    int Pressure(const Exchange& e);
+    void ContinueGrab(const Exchange& e);
     int Air(const Exchange& e);
     int Ground(const Exchange& e);
+    int ConfirmExNanase(const Exchange& e);
     int Decide(const Exchange& e);
 };
 

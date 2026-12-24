@@ -215,6 +215,17 @@ bool Planner::Prelude()
     longest = std::max(longest, (int)extra_.size());
     longest_ = std::max(std::min(routes.limit, longest + kTail), kShortest);
     options_.clear();
+    if (exNanaseAirRoute_ && !again_ && starter_ == 0xcf &&
+        ExNanaseAirLink::Available(expected)) {
+        // First B from j.A contact, second B from the forward double jump.
+        // The later starts can keep j.C low enough to land before the victim.
+        for (auto timing : {ExNanaseAirLink{8, 12}, {13, 14}, {17, 13}}) {
+            Option o;
+            o.entry = kAirLink;
+            o.airLink = timing;
+            options_.push_back(std::move(o));
+        }
+    }
     for (int e : pool) {
         Option o;
         o.entry = e;
@@ -274,6 +285,17 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         } else if (o.entry == kExtra) {
             if (o.t < (int)extra_.size())
                 bits = policy_->table[extra_[o.t]];
+        } else if (o.entry == kAirLink) {
+            View(side_, now);
+            bits = o.airLink.Input(offset + o.t, int(now[18]), world_->ComboHits(side_),
+                                   now[33] != 0);
+            const auto& table = policy_->table;
+            auto it = std::find(table.begin(), table.end(), bits);
+            if (it == table.end()) {
+                o.dealt = 0;
+                return true;
+            }
+            o.linkActions.push_back(int(it - table.begin()));
         } else {
             // As late as the player sees the game: the view `delay` frames old (the first
             // frame's is the hit's, which `delayed` has already).
@@ -306,7 +328,8 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         uint8_t input[2];
         const int ending = routes.ending;
         input[side_] = ToScreen(bits, facing[side_]);
-        input[1 - side_] = ToScreen(ending > 0 && o.t % 2 ? kBackPress : kBack, facing[1 - side_]);
+        bool tech = ending > 0 || o.entry == kAirLink;
+        input[1 - side_] = ToScreen(tech && o.t % 2 ? kBackPress : kBack, facing[1 - side_]);
         if (!world_->Step(input))
             return true;
         frames++;
@@ -315,7 +338,9 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
             Push(o.history, o.prev, ToScreen(world_->Read(side_), facing[side_]));
         if (o.over < 0) {
             float dealt = (float)(hp0_ - world_->Hp(1 - side_));
-            if (dealt > o.dealt) {
+            // Score the link only once landing 5A actually connects.
+            if (dealt > o.dealt && (o.entry != kAirLink || o.last >= 0 ||
+                                    (now[18] == 0xc8 && world_->ComboHits(side_) == 5))) {
                 o.dealt = dealt;
                 o.last = o.t;
             }
@@ -359,7 +384,8 @@ void Planner::Choose(size_t done)
         tried.push_back(o.entry);
         dealt.push_back(o.dealt);
         ends.push_back(o.recovered ? 2 : o.down ? 1 : 0);
-        worth[j] = o.dealt + (o.down && !o.recovered ? ending : 0.0f);
+        if (o.entry != kAirLink || o.last >= 0)
+            worth[j] = o.dealt + (o.down && !o.recovered ? ending : 0.0f);
     }
     for (size_t j = 0; j < n; j++) {
         if (!have[j])
@@ -412,6 +438,9 @@ void Planner::Choose(size_t done)
     route.clear();
     if (chosen >= 0 && options_[top].entry == kExtra) {
         route = extra_;
+    } else if (chosen >= 0 && options_[top].entry == kAirLink) {
+        route = options_[top].linkActions;
+        route.resize(options_[top].last + 1);
     } else if (chosen >= 0) {
         const Routes& routes = policy_->routes;
         const Routes::Entry& e = routes.pool[options_[top].entry];

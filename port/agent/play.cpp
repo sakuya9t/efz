@@ -266,7 +266,8 @@ struct Side {
     // The game's CPU with combos: the side is the CPU's but for its combos.
     std::unique_ptr<agent::Neutral> neutral;
     bool cpu = false;
-    bool handed = false;    // the file has the side now (CPlayer::m_cpu off)
+    agent::JamSetup jamSetup = agent::JamSetup::None;
+    bool handed = false;    // the combo player or stock CPU owns this hit reaction
     bool cpuPlayed = false; // the CPU played the frame just run
     int level = 0;          // the CPU's level (1-4), and the share of the best it aims at
     float share = 1;
@@ -933,6 +934,7 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         s.share = s.level / 4.0f;
         s.planner->SetShare(s.share);
         s.planner->SetOwnLast(true);
+        s.planner->SetExNanaseAirRoute(s.neutral && s.level == 4 && p->m_charId == 12);
         s.player->SetPlanner(s.planner.get(), side, g_fast ? -1 : kCpuPatience,
                              g_fast ? -1 : kPatienceAgain);
         if (!s.player->Planning()) {
@@ -984,21 +986,23 @@ void CpuFrame(int side, CScene3* fight, CGame* game)
         s.player->Played(ToScreen(agent::ControlsRead(p), p->facing));
     if (fight->m_paused == 0) {
         bool live = game->m_intro == 0 && game->m_roundOver == 0;
-        bool want = live && agent::ComboWindow(q);
-        bool combo = want && s.cpu;
-        bool rules = live && !want && s.neutral;
-        s.handoffs += combo && !s.handed;
-        s.handed = combo;
-        p->m_cpu = combo || rules ? 0 : 1;
-        if (s.neutral) {
-            if (rules) {
-                int toward = q->x > p->x ? 1 : -1;
-                s.input = ToScreen(s.neutral->Step(agent::SeeExchange(p, q)), toward);
-                s.playing = true;
-            } else {
-                s.neutral->Reset();
-            }
+        bool want = live && agent::ComboWindow(p, q, s.neutral ? s.neutral->Command() : 0);
+        s.jamSetup = live && s.neutral ? agent::TrackJamSetup(p, q, s.jamSetup) : agent::JamSetup::None;
+        bool offer = want && s.neutral && agent::CanConfirm(p, s.handed, s.jamSetup);
+        bool rules = live && (!want || offer) && s.neutral;
+        if (rules) {
+            int toward = q->x > p->x ? 1 : -1;
+            s.input = ToScreen(s.neutral->Step(agent::SeeExchange(p, q, offer, s.jamSetup)), toward);
+            if (offer && !s.neutral->Command())
+                rules = false;
+            s.playing = rules;
         }
+        bool combo = want && !rules && s.cpu;
+        s.handoffs += combo && !s.handed;
+        s.handed = want && !rules;
+        p->m_cpu = combo || rules ? 0 : 1;
+        if (s.neutral && !rules)
+            s.neutral->Reset();
     }
     // Keep the file's delayed observation and input history warm during neutral.
     if (s.player) {

@@ -59,6 +59,17 @@ class ScheduleTest(unittest.TestCase):
         self.assertIn('8 matches', cli('--dry-run', '--mirrors', '--levels', '3', '4'))
         self.assertIn('either', cli('--dry-run', '--versions', 'rules:1', '--levels', '2', ok=False))
 
+    def test_focus(self):
+        args = ['--dry-run', '--focus', 'exnanase', '--chars', 'all', '--seeds', '6']
+        self.assertIn('264 matches', cli(*args, '--combos'))
+        self.assertIn('24 matches', cli(*args, '--versions', 'rules', 'stock', 'stock:3',
+                                       '--mirrors'))
+        self.assertIn('at least two', cli(*args, '--versions', 'rules', ok=False))
+        self.assertIn('one level group', cli(*args, '--levels', '3', '4', ok=False))
+        focus = dict(name='rules', char='exnanase')
+        self.assertEqual(matrix.pilot_chars('rules', ['ayu'], focus), ['exnanase'])
+        self.assertEqual(matrix.pilot_chars('stock', ['ayu'], focus), ['ayu'])
+
     def test_capped_and_swapped(self):
         row = dict.fromkeys(matrix.FIELDS, '0')
         row.update(p1='a', char1='ayu', p2='b', char2='ikumi', winner='2', damage2='500')
@@ -79,6 +90,23 @@ BUILD = Path(os.environ.get('EFZ_MATRIX_BUILD', matrix.ROOT / 'build/headless'))
 @unittest.skipUnless(os.getenv('EFZ_DIR') and (BUILD / ('efz-cpu-matrix' + matrix.EXT)).is_file(),
                      'needs game data and the matrix build')
 class NativeTest(unittest.TestCase):
+    def test_focus_outside_opponent_list(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = ['--build', BUILD, '--focus', 'exnanase', '--chars', 'ayu', 'mai',
+                    '--versions', 'rules', 'stock', 'stock:3', '--max-frames', '30', '--out', root]
+            cli(*args)
+            with Path(root, 'matches.csv').open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 8)
+            for i, row in enumerate(rows):
+                side = str(i % 2 + 1)
+                self.assertEqual((row['p'+side], row['char'+side]), ('rules:4', 'exnanase'))
+            with Path(root, 'win_rates.csv').open(newline='') as f:
+                rates = list(csv.reader(f))
+            self.assertEqual(rates[0], ['cpu_character', 'stock:4', 'stock:3'])
+            self.assertEqual([r[0] for r in rates[1:]], ['all', 'ayu', 'mai'])
+            self.assertIn('Resuming after 8 matches', cli(*args, '--resume'))
+
     @unittest.skipUnless(os.getenv('EFZ_MATRIX_AGENT'), 'set EFZ_MATRIX_AGENT to a fixed-character file')
     def test_agent(self):
         with tempfile.TemporaryDirectory() as root:

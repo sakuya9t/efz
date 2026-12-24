@@ -3,11 +3,12 @@
 
     cmake --build build/headless --target efz-cpu-matrix
     python tools/cpu_matrix.py --versions rules stock --chars ayu ikumi --seeds 3
+    python tools/cpu_matrix.py --focus exnanase --chars all --levels 4 --combos
     python tools/cpu_matrix.py --save-version tmp/v1
     python tools/cpu_matrix.py --versions rules v1 --load v1=tmp/v1 --chars all --jobs 8
     python tools/cpu_matrix.py --agent ayu-round37.efzagent --chars all --combos
 
-Each seed plays both seats. Different pilots also play both character assignments.
+Each seed plays both seats. Without a fixed side, different pilots play both character assignments.
 See docs/cpu-matrix.md. Only load trusted CPU libraries, which run native code.
 """
 import argparse
@@ -78,6 +79,10 @@ def schedule(groups, chars, seed, count, mirrors, agent=None):
                         yield Game(n, b, y, a, x)
 
 
+def pilot_chars(pilot, chars, focus):
+    return [focus['char']] if focus and pilot == focus['name'] else chars
+
+
 class Runner:
     def __init__(self, settings):
         self.lib = lib = ct.CDLL(settings['engine'])
@@ -94,7 +99,7 @@ class Runner:
                     api.restype = ct.c_void_p
                     self.modules[path] = module, api()
                 rules = self.modules[path][1]
-            for char in settings['chars']:
+            for char in pilot_chars(pilot, settings['chars'], settings.get('focus')):
                 file = settings['combos'].get(char) if combos else None
                 self.entries[pilot, char] = Entry(NAMES.index(char), level, rules,
                                                    os.fsencode(file) if file else None)
@@ -214,18 +219,20 @@ def report(out, games, settings):
                 writer.writerow([*key, rate(stats), *(stats[k] for k in columns)])
     lines = ['# EFZ CPU matrix', '', 'Row win percentage, excluding frame limits. '
              'A dash means no decided matches. See matrix.csv for counts and combat stats.', '']
-    agent = settings.get('agent')
-    pilots = ([agent['name']] if agent else []) + list(settings['pilots'])
-    if agent:
-        a = agent['name']
+    fixed = settings.get('agent') or settings.get('focus')
+    pilots = list(settings['pilots'])
+    if settings.get('agent'):
+        pilots.insert(0, fixed['name'])
+    if fixed:
+        a = fixed['name']
         opponents = pilots[1:]
-        lines.extend([f'## {a} win rates (%)', '', '| CPU character | ' + ' | '.join(opponents) + ' |',
+        lines.extend([f"## {a} on {fixed['char']} · win rates (%)", '', '| CPU character | ' + ' | '.join(opponents) + ' |',
                       '|---|' + '---:|' * len(opponents)])
         with (out / 'win_rates.csv').open('w', newline='') as f:
             writer = csv.writer(f)
             writer.writerow(['cpu_character', *opponents])
             for y in ['all', *settings['chars']]:
-                values = [rate(totals[a, b] if y == 'all' else cells[a, b, agent['char'], y])
+                values = [rate(totals[a, b] if y == 'all' else cells[a, b, fixed['char'], y])
                           for b in opponents]
                 writer.writerow([y, *values])
                 lines.append('| ' + y + ' | ' + ' | '.join(v or '–' for v in values) + ' |')
@@ -249,7 +256,7 @@ def report(out, games, settings):
         if a == b:
             summary = f"{a} self-play   {stats['matches']} matches   {stats['timeouts']} capped"
         print(summary)
-        if agent:
+        if fixed:
             lines.append('- ' + summary)
             continue
         chars = settings['chars']
@@ -266,8 +273,8 @@ def report(out, games, settings):
         pairs.append([a, b, stats, grid])
     content = {key: settings[key] for key in ('chars', 'rounds', 'stage', 'seeds', 'mirrors')}
     content['pilots'] = pilots
-    if agent:
-        content['agent'] = {k: agent[k] for k in ('name', 'char')}
+    if fixed:
+        content['fixed'] = {k: fixed[k] for k in ('name', 'char')}
     content['pairs'] = pairs
     template = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
     payload = json.dumps(content, separators=(',', ':')).replace('<', r'\u003c')
@@ -305,8 +312,10 @@ def settings_for(args):
     if len(set(chars)) != len(chars) or not set(chars) <= set(NAMES):
         raise ValueError('use distinct characters from ' + ' '.join(NAMES) + ' or all')
     agent = agent_info(args.agent) if args.agent else None
-    if agent and args.mirrors:
-        chars = [agent['char']]
+    if args.focus and (len(args.versions) < 2 or len(args.levels or []) > 1):
+        raise ValueError('--focus needs at least two versions and one level group')
+    if args.mirrors and (agent or args.focus):
+        chars = [agent['char'] if agent else args.focus]
     paths = {'rules': args.build / ('efz-cpu-rules' + EXT), 'stock': None}
     for pair in args.load:
         name, sep, path = pair.partition('=')
@@ -332,9 +341,14 @@ def settings_for(args):
             path = paths[name]
             pilots[key] = [str(path.resolve()) if path else None, skill, combos]
         groups.append(group)
+    focus = None
+    if args.focus:
+        focus = dict(name=groups[0].pop(0), char=args.focus)
     files = {}
-    if any(p[2] for p in pilots.values()):
-        for char in chars:
+    for pilot, (_, _, combos) in pilots.items():
+        if not combos:
+            continue
+        for char in pilot_chars(pilot, chars, focus):
             files[char] = str((args.combo_dir / (char + '.efzagent')).resolve())
     engine = str((args.build / ('efz-cpu-matrix' + EXT)).resolve())
     config = dict(engine=engine, data=str(args.data.resolve()) if args.data else None, chars=chars, groups=groups,
@@ -342,6 +356,8 @@ def settings_for(args):
                   seed=args.seed, seeds=args.seeds, max_frames=args.max_frames, mirrors=args.mirrors)
     if agent:
         config['agent'] = agent
+    if focus:
+        config['focus'] = focus
     return config
 
 
@@ -355,7 +371,7 @@ def run(args):
         return
     settings = settings_for(args)
     games = list(schedule(settings['groups'], settings['chars'], args.seed, args.seeds, args.mirrors,
-                          settings.get('agent')))
+                          settings.get('agent') or settings.get('focus')))
     print(f"{len(games)} matches, first to {args.rounds}, {args.jobs} worker(s)", flush=True)
     if args.dry_run:
         return
@@ -400,7 +416,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', type=Path, default=ROOT / 'build/headless')
     parser.add_argument('--data', type=Path, default=os.getenv('EFZ_DIR') or os.getenv('EFZ_DATA'))
-    parser.add_argument('--agent', type=Path, help='fixed-character .efzagent against each CPU version')
+    fixed = parser.add_mutually_exclusive_group()
+    fixed.add_argument('--focus', type=str.lower, choices=NAMES, metavar='CHAR',
+                       help='fix the first CPU to this character against the others on --chars')
+    fixed.add_argument('--agent', type=Path, help='fixed-character .efzagent against each CPU version')
     parser.add_argument('--versions', nargs='+', default=['rules', 'stock'],
                         help='stock, rules or loaded names, optionally +combo and :LEVEL')
     parser.add_argument('--save-version', type=Path, help='archive the current rules module and exit')

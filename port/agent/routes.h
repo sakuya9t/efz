@@ -30,6 +30,7 @@
 #include <random>
 #include <vector>
 
+#include "agent/exnanase_air.h"
 #include "agent/observe.h"
 
 namespace efz {
@@ -118,6 +119,7 @@ public:
     // a plan due before it is done is then chosen from the routes played by then, and the
     // network's frames on the copies, half a plan's time, come after them.
     void SetOwnLast(bool on) { ownLast_ = on; }
+    void SetExNanaseAirRoute(bool on) { exNanaseAirRoute_ = on; }
     // Works on the plan until `deadline`, or until it is done; true once done.
     bool Work(Clock::time_point deadline);
     bool Busy() const { return phase_ == kPrelude || phase_ == kOptions; }
@@ -144,13 +146,12 @@ public:
     }
 
     // A plan done:
-    enum { kOwnPlay = -1, kExtra = -2 };
+    enum { kOwnPlay = -1, kExtra = -2, kAirLink = -3 };
     Outcome outcome = kNone;
     int chosen = -1;          // the option chosen (an index into tried), -1 its own play
     std::vector<int> route;   // its actions, from where `actions` leave the game
     int offset = 0;           // the routes' actions are played from this one (delay + late)
-    std::vector<int> tried;   // the options: pool entries (Policy::routes.pool), kExtra,
-                              // then kOwnPlay
+    std::vector<int> tried;   // kAirLink, pool entries, kExtra, then kOwnPlay
     std::vector<float> dealt; // the most each dealt (HP), in that order
     std::vector<int> ends;    // how each left the victim: 1 lying, 2 recovered in the air, 0
                               // neither (routes.ending; else all 0)
@@ -166,7 +167,9 @@ public:
 private:
     enum Phase { kIdle, kPrelude, kOptions, kDone };
     struct Option {
-        int entry = kOwnPlay; // a pool entry, kExtra or kOwnPlay
+        int entry = kOwnPlay; // a pool entry or a negative option code
+        ExNanaseAirLink airLink{};
+        std::vector<int> linkActions;
         bool started = false;
         int t = 0;
         float dealt = 0;
@@ -206,6 +209,7 @@ private:
     int hp0_ = 0;
     float share_ = 1;
     bool ownLast_ = false;
+    bool exNanaseAirRoute_ = false;
     bool again_ = false;
     bool comboSet_ = false;  // a target set by this combo's first plan:
     int comboHp0_ = 0;       // the victim's HP where that plan's options began,

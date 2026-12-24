@@ -8,6 +8,132 @@
 namespace efz::agent {
 namespace {
 
+AirThrow ProjectAirThrow(CPlayer* p, CPlayer* q, int toward)
+{
+    // Air 6C checks facing at input, then the throw box against the
+    // opponent's push box two frames later (scene3). Some rising
+    // dashes give C a different move.
+    int id = p->m_charId;
+    if (!HasAirThrow(id) || toward != p->facing ||
+        (p->pattern == kDashForward && (id == 10 || id == 22 || (id == 5 && p->frame > 5))) ||
+        (q->pattern >= kFirstHitReaction && q->pattern <= kGuardAir) ||
+        q->pattern >= 505 || q->frame >= q->anims[q->pattern].frameCount ||
+        !q->m_patterns[q->pattern].frames)
+        return AirThrow::None;
+    // Ayu, Mai, Akane and Akiko use 0xf0. Nanase and Mayu split the
+    // same six startup ticks across two animation frames.
+    int move = id == 1 || id == 2 || id == 4 || id == 16 ? 0xf0 : 0xf8;
+    if (id == 11 && static_cast<CMio*>(p)->m_stance)
+        move = CMio::kFloatAirThrow;
+    int active = id == 0 || id == 5 ? 2 : 1;
+    if (!p->anims[move].frames || !q->anims[q->pattern].frames ||
+        active >= p->anims[move].frameCount || !p->m_patterns[move].frames ||
+        p->m_patterns[p->pattern].cancelLevel > p->m_patterns[move].level)
+        return AirThrow::None;
+    const auto& sprite = p->anims[move].frames[active];
+    const auto& box = p->m_patterns[move].frames[active].attackBoxes[0];
+    const auto& foe = q->anims[q->pattern].frames[q->frame];
+    const auto& push = q->m_patterns[q->pattern].frames[q->frame].pushBox;
+    if (push.right <= push.left || push.bottom <= push.top)
+        return AirThrow::None;
+    int left = q->facing == toward ? push.left - foe.x : foe.x - push.right;
+    int right = left + push.right - push.left;
+    double gap = (q->x - p->x) * toward;
+    double approach = -q->vx * q->facing * toward;
+    auto overlaps = [&](int ticks, double dx, double y) {
+        double other = q->y + q->vy * ticks + q->ay * (ticks * (ticks + 1) / 2);
+        return y < 0 && other < 0 && dx + right > box.left - sprite.x &&
+               dx + left < box.right - sprite.x &&
+               other - y + push.bottom - foe.y > box.top - sprite.y &&
+               other - y + push.top - foe.y < box.bottom - sprite.y;
+    };
+    if (p->y == 0) {
+        // Estimate contact six or eight frames after jumping. A forward
+        // jump covers about 9 or 15 px by then. Recheck once airborne.
+        double dx = gap - approach * 18;
+        if (dx >= 10 && dx < 40 && overlaps(18, dx, -27))
+            return AirThrow::Jump;
+        if (dx >= 40 && (overlaps(18, dx - 9, -27) ||
+                         overlaps(24, gap - approach * 24 - 15, -43)))
+            return AirThrow::JumpForward;
+        // A recovery lasts long enough to chase a higher target. Don't
+        // wait for the victim to descend into the six-frame intercept.
+        if (q->pattern == kAirRecoveryForward || q->pattern == kAirRecoveryBack) {
+            for (int frames = 10; frames <= 14; frames += 2) {
+                double x = gap - approach * 3 * frames;
+                double y = -55 - 5 * (frames - 10);
+                if (x >= 10 && overlaps(3 * frames, x, y))
+                    return AirThrow::Jump;
+                if (x >= 38 && overlaps(3 * frames, x - 3 * (frames - 3), y))
+                    return AirThrow::JumpForward;
+            }
+        }
+        return AirThrow::None;
+    }
+    double closing = p->vx + approach;
+    for (int wait = 0; wait <= 3; ++wait) {
+        int ticks = 6 + 3 * wait;
+        double y = p->y + p->vy * ticks + p->ay * (ticks * (ticks + 1) / 2);
+        if (gap - closing * (3 * wait) < 100 && overlaps(ticks, gap - closing * ticks, y))
+            return wait ? AirThrow::Wait : AirThrow::Press;
+    }
+    return AirThrow::None;
+}
+
+bool NayukiIntercept(CPlayer* p, CPlayer* q, int toward, int warm)
+{
+    // Sleeping Nayuki's 2C becomes active on animation frame 7. Warm-up
+    // shortens the first four frames by three ticks each (nayuki_states).
+    int ticks = 45 - 3 * std::clamp(warm - 4, 0, 4);
+    double dx = (q->x - p->x + q->vx * q->facing * ticks) * toward;
+    double height = -q->y - q->vy * ticks - q->ay * (ticks * (ticks + 1) / 2);
+    // The arc reaches farther behind than in front. Aim inside each
+    // hitbox, leaving a margin for changes to the jump trajectory.
+    double ceiling = dx < -60 ? 92 : dx > 20 ? 106 : 123;
+    return dx >= -78 && dx <= 48 && height >= 42 && height <= ceiling;
+}
+
+// A long poke can leave an arm in range of A even when the opponent's
+// idle hurtbox would be out of reach. Compare the first active frame of
+// the jab with the opponent's projected sprite during recovery.
+int JabContact(CPlayer* p, CPlayer* q, int toward, int move)
+{
+    const auto& attack = p->anims[move];
+    const auto& target = q->anims[q->pattern];
+    if (!attack.frames || !target.frames || !p->m_patterns[move].frames ||
+        !q->m_patterns[q->pattern].frames || p->facing != toward)
+        return 0;
+
+    int ticks = 0, frame = q->frame, end = -int(q->timer);
+    for (int i = 0; i < attack.frameCount && ticks <= 24; ++i) {
+        const auto& sprite = attack.frames[i];
+        bool active = false;
+        for (const auto& box : p->m_patterns[move].frames[i].attackBoxes) {
+            if (box.right <= box.left || box.bottom <= box.top)
+                continue;
+            active = true;
+            while (frame < target.frameCount && end <= ticks)
+                end += std::max(1, int(target.frames[frame++].duration));
+            if (end <= ticks)
+                return 0;
+            const auto& foe = target.frames[frame - 1];
+            double gap = (q->x - p->x + q->vx * q->facing * ticks) * toward;
+            for (const auto& hurt : q->m_patterns[q->pattern].frames[frame - 1].boxes) {
+                if (hurt.right <= hurt.left || hurt.bottom <= hurt.top)
+                    continue;
+                double left = gap + (q->facing == toward ? hurt.left - foe.x : foe.x - hurt.right);
+                if (left < box.right - sprite.x && left + hurt.right - hurt.left > box.left - sprite.x &&
+                    hurt.top - foe.y < box.bottom - sprite.y && hurt.bottom - foe.y > box.top - sprite.y)
+                    return std::max(1, (ticks + 2) / 3);
+            }
+        }
+        if (active)
+            return -1;
+        ticks += std::max(1, int(sprite.duration));
+    }
+    return 0;
+}
+
 void Strike(Exchange& e, CPlayer* q, int toward)
 {
     if (q->pattern >= 505)
@@ -26,6 +152,13 @@ void Strike(Exchange& e, CPlayer* q, int toward)
     bool past = false, remaining = false;
     for (int i = 0; i < anim.frameCount; ++i) {
         const auto& f = data.frames[i];
+        // A missed 214 has no attack boxes. Count recovery only after
+        // both the high and low parry windows have closed.
+        if (q->m_charId == 9 && q->pattern == CSayuri::k214Parry &&
+            (f.flagsB0 & (kStateParryHigh | kStateParryLow))) {
+            past |= i < q->frame;
+            remaining |= i >= q->frame;
+        }
         int at = std::max(0, ticks / 3);
         for (const auto& box : f.attackBoxes) {
             if (box.right <= box.left || box.bottom <= box.top)
@@ -47,13 +180,18 @@ void Strike(Exchange& e, CPlayer* q, int toward)
                 ((f.flagsAA & kAttackThrow) || e.otherHeight || box.bottom - sprite.y >= -20 ||
                  ticks + sprite.duration > 42 || (q->m_charId == 7 && q->pattern == CMisaki::k5C)))
                 e.stepClear = false;
+            // An already guarded box cannot hit again until rearmed.
+            // Keep later frames in the forecast for multi-hit attacks.
+            if (e.self >= kRecoilGuardStand && e.self <= kRecoilGuardAir &&
+                i == q->frame && q->m_attackResult == 2)
+                continue;
             int dx = (e.distance - e.closing * lead) * -toward * q->facing;
             if (at >= e.strike || dx + 22 < box.left - sprite.x ||
                 dx - 22 > box.right - sprite.x || dy < box.top - sprite.y ||
                 dy - 100 > box.bottom - sprite.y)
                 continue;
             e.strike = at;
-            e.guardMask = (f.flagsAA & kAttackUnblockable) ? 0 : f.flagsAA & 3;
+            e.guardMask = (f.flagsAA & kAttackUnblockable) ? 0 : f.flagsAA & 7;
         }
         if (i >= q->frame)
             ticks += std::max(1, int(anim.frames[i].duration));
@@ -69,6 +207,8 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
     for (int i = 0; i < 64; ++i) {
         if (!owner->m_objectActive[i])
             continue;
+        if (owner != self)
+            e.foeObject = true;
         const auto& o = owner->m_objects[i];
         if (o.hitsLeft <= 0 || o.attackResult != 0 || o.pattern >= 505)
             continue;
@@ -102,10 +242,37 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
                     y < box.top || y - 100 > box.bottom)
                     continue;
                 e.shot = t;
-                e.shotMask = (f.flagsAA & kAttackUnblockable) ? 0 : f.flagsAA & 3;
+                e.shotMask = (f.flagsAA & kAttackUnblockable) ? 0 : f.flagsAA & 7;
             }
         }
     }
+}
+
+bool ExCancel(CPlayer* p, uint8_t command)
+{
+    using Ex = CEXNanase;
+    if (p->m_charId != 12 || p->m_attackResult != 3)
+        return false;
+    return (p->pattern == Ex::k5C && command == kCmd214A && p->m_comboHits == 2) ||
+           (p->pattern == Ex::k214A && command == kCmd22C &&
+            (p->m_comboHits == 1 || p->m_comboHits == 3)) ||
+           (p->pattern == Ex::kDash2C && command == Ex::kCmd214214A &&
+            (p->m_comboHits == 2 || p->m_comboHits == 4));
+}
+
+bool GrabFollowTick(CPlayer* p, uint8_t command)
+{
+    // Only these UpdatePattern checks accept commands inside the grab.
+    // A displayed frame can straddle the check or the escape animation.
+    using Ex = CEXNanase;
+    if (p->m_charId != 12 || p->m_gauge < 1000 || p->m_sealLevel >= 2)
+        return false;
+    if (p->pattern == Ex::kGrabFollowA)
+        return p->frame == 10 && !p->timer && (command == kCmd236A || command == kCmd236B);
+    if (command != Ex::kCmd236236A && command != Ex::kCmd236236B)
+        return false;
+    return (p->pattern == Ex::kGrabFollowAA && p->frame >= 2 && p->frame < 8) ||
+           (p->pattern == Ex::kGrabFollowAB && p->frame == 8);
 }
 
 } // namespace
@@ -116,7 +283,28 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
         return 0;
     // A decision spans several ticks. Once the move starts, stop presenting
     // the command. Never turn a normal button into a buffered special.
-    if (p->pattern >= kFirstCharacterAction)
+    bool roll = (p->m_charId == 10 || p->m_charId == 22) && command == CNayuki::kCmd41236B &&
+                p->pattern == CNayuki::k5C && (p->m_attackResult == 3 ||
+                 (p->m_attackResult == 2 && (*p->m_opponent)->IsGuarding()));
+    if (ExCancel(p, command) || roll) {
+        p->m_command = command;
+        return command;
+    }
+    if (command == kCmd22C) {
+        // IC may be armed before impact. Check the actual result again
+        // on each tick, including the tick that leaves hitstop.
+        bool blocked = p->m_attackResult == 2 && (*p->m_opponent)->IsGuarding();
+        bool charge = p->m_charId == 12 &&
+            ((p->pattern == CEXNanase::k6C && (blocked || p->m_attackResult == 3)) ||
+             (p->pattern == CEXNanase::kDash2B && blocked));
+        // Sayuri's 236A sets attackResult before releasing the star.
+        // Only the cancel window after its frame-4 spawn is useful here.
+        if (p->m_charId == 9 && p->pattern == CSayuri::k236A && p->frame == 5 &&
+            static_cast<CSayuri*>(p)->m_shotsOut && p->m_attackResult == 3)
+            charge = true;
+        if (!charge)
+            command = kCmdNone;
+    } else if (p->pattern >= kFirstCharacterAction && !GrabFollowTick(p, command))
         command = kCmdNone;
     if (command == kCmdNone && (p->m_command < kCmd236A || p->m_command == kCmdNone))
         return 0;
@@ -124,17 +312,66 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
     return command;
 }
 
-bool ComboWindow(CPlayer* victim)
+bool ComboWindow(CPlayer* p, CPlayer* q, uint8_t previousCommand)
 {
-    return victim->IsInHitstun() &&
-           (victim->pattern < kWakeUp || victim->pattern > kLyingDown);
+    // Only the CPU that armed IC can finish its launcher before handing
+    // off. The first standing frame supplies the link, then planning resumes.
+    if (previousCommand == kCmd22C && p->m_charId == 12 && q->pattern == kHitAirLaunch &&
+        ((p->pattern == CEXNanase::k6C && p->m_attackResult == 3) ||
+         p->pattern == kInstantCharge || p->pattern == kStand))
+        return false;
+    return q->IsInHitstun() && (q->pattern < kWakeUp || q->pattern > kLyingDown);
 }
 
-Exchange SeeExchange(CPlayer* p, CPlayer* q)
+// The combo player can own every frame of the attack, including the
+// last hit. Carry its identity through the fall and landing only.
+JamSetup TrackJamSetup(CPlayer* p, CPlayer* q, JamSetup previous)
+{
+    using N = CNayuki;
+    if ((p->m_charId != 10 && p->m_charId != 22) || p->m_cpuSkill < 3.5f)
+        return JamSetup::None;
+    if (p->pattern == N::kJumpC && p->m_attackResult == 3 &&
+        (p->m_comboHits >= 2 || previous == JamSetup::JumpC))
+        return JamSetup::JumpC;
+    if (p->pattern >= N::k214214A && p->pattern <= N::k214214C &&
+        p->m_comboHits > 0 && q->pattern == kHitAirHigh && q->m_noAirRecovery)
+        return JamSetup::Super;
+    if (p->pattern > kLand)
+        return JamSetup::None;
+    if (previous == JamSetup::JumpC && (q->pattern == kHitAir ||
+        q->pattern == kAirRecoveryForward || q->pattern == kAirRecoveryBack))
+        return previous;
+    if (previous == JamSetup::Super && q->pattern == kHitAirHigh && q->m_noAirRecovery)
+        return previous;
+    return JamSetup::None;
+}
+
+bool CanConfirm(CPlayer* p, bool handed, JamSetup setup)
+{
+    // Match the rounded, clamped level in CpuSetUp, including arcade.
+    if (p->m_cpuSkill < 3.5f || p->m_comboHits <= 0)
+        return false;
+    // Sleeping Nayuki can take back a grounded decision after a
+    // combo ender. EX Nanase's confirms precede the handoff.
+    if (p->m_charId == 10 || p->m_charId == 22)
+        return (p->pattern == CNayuki::k5C && p->m_attackResult == 3) ||
+               (setup != JamSetup::None && p->pattern <= kLand && p->y == 0);
+    return p->m_charId == 12 && !handed;
+}
+
+Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
 {
     Exchange e;
     int toward = q->x > p->x ? 1 : -1;
     e.self = p->pattern;
+    if (confirm) {
+        e.comboHits = p->m_comboHits;
+        e.freezeTicks = p->m_freezeTime;
+        e.connected = p->m_attackResult == 3;
+        if (p->m_charId == 12)
+            e.awakened = static_cast<CEXNanase*>(p)->m_awakened == 1;
+    }
+    e.spentStrike = q->m_attackResult == 2 && !q->m_hitsLeft;
     e.cancellable = p->pattern < 505 && p->frame < p->anims[p->pattern].frameCount &&
                     p->m_patterns[p->pattern].frames &&
                     (p->m_patterns[p->pattern].frames[p->frame].flagsB0 & kStateCancellable);
@@ -165,10 +402,53 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q)
         e.shotReady = static_cast<CAkane*>(p)->m_helperState == 0;
     if (p->m_charId == 8)
         e.shotReady = static_cast<CShiori*>(p)->m_summonOut == 0;
-    if (p->m_charId == 9)
+    if (p->m_charId == 9) {
         e.shotReady = static_cast<CSayuri*>(p)->m_shotsOut == 0;
-    if (p->m_charId == 10 || p->m_charId == 22) {
+        e.stepFrame = p->frame;
+    }
+    // Nayuki can start 5D during the fall onto the floor, before the
+    // prone period used for jump setups. Allow for the shorter lie timers.
+    bool nayuki = p->m_charId == 10 || p->m_charId == 22;
+    bool landing = nayuki && (q->pattern == kKnockdownHittable || q->pattern == kKnockdown);
+    bool prone = (nayuki || p->m_charId == 9 || p->m_charId == 12) &&
+                 q->pattern == kLyingDown && !q->frame;
+    // During 5C hitstop, project the standard launch only as far as
+    // guaranteed hitstun. An earlier air recovery cancels the roll plan.
+    int flight = 0;
+    if (nayuki && confirm && q->pattern == kHitAirLaunch && !q->frame && !q->timer) {
+        double y = q->y, vy = q->m_hitVy;
+        do {
+            vy += 0.032;
+            y += vy;
+            ++flight;
+        } while (y < 0 && flight < q->m_untechTime);
+        if (y < 0)
+            flight = 0;
+    }
+    if ((prone || landing || flight) && q->anims[kLyingDown].frames && q->anims[kWakeUp].frames) {
+        int limit = q->m_charId == 5 ? 71 : q->m_charId == 19 ? 62 : 101;
+        int ticks = std::min(limit, int(q->anims[kLyingDown].frames[0].duration)) - q->timer;
+        if (landing || flight) {
+            int down = q->m_landHittable ? kKnockdownHittable : kKnockdown;
+            const auto& anim = q->anims[flight ? down : q->pattern];
+            ticks += flight;
+            for (int i = flight ? 0 : q->frame; i < anim.frameCount; ++i)
+                ticks += anim.frames[i].duration;
+        }
+        for (int i = 0; i < q->anims[kWakeUp].frameCount; ++i)
+            ticks += q->anims[kWakeUp].frames[i].duration;
+        e.wakeIn = std::max(1, ticks / 3);
+    }
+    if (nayuki) {
         int warm = static_cast<CNayuki*>(p)->m_warmUp;
+        e.jam = warm;
+        e.jamSetup = setup;
+        e.blocked5C = p->pattern == CNayuki::k5C && p->m_attackResult == 2 && q->IsGuarding();
+        e.foeHp = q->m_hp;
+        e.foePower = q->m_gauge;
+        e.foeRF = q->m_rfBlue || q->m_rfGauge >= 500;
+        if (!e.height && e.otherHeight)
+            e.intercept2C = NayukiIntercept(p, q, toward, warm);
         e.specialReady = warm > 1;
         airLimit += (warm > 2) + (warm > 7);
     }
@@ -189,12 +469,36 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q)
     e.invulnerable = q->m_invulTime > 0 || q->m_armorTime > 0;
     e.rgWindow = p->m_recoilGuardWindow;
     e.heldHorizontal = p->m_heldDirection != 0;
+    if (p->m_charId == 12 ||
+        (p->m_charId == 5 && (p->pattern == CMayu::k214A || p->pattern == CMayu::k214C))) {
+        e.stepFrame = p->frame;
+        e.approach = std::clamp(int(std::round(-q->vx * q->facing * toward * 3)), -3, 3);
+    }
     e.airDash = p->m_airDashes < airLimit && e.seal == 0;
     if (p->m_charId == 13 && !e.height) {
         e.stepClear = true;
         e.stepFrame = p->frame;
     }
     Strike(e, q, toward);
+    if (nayuki && e.wakeIn) {
+        // Two wake-ups move vertically. Mio lands early and jumps to
+        // sprite 7, while Mayu repeats sprites 5..8 before landing.
+        // Use the measured time to first control for the 5D decision.
+        if (q->m_charId == 11 && (q->pattern != kWakeUp || q->frame < 7))
+            e.wakeIn = std::max(1, e.wakeIn - 10);
+        if (q->m_charId == 5 && (q->pattern != kWakeUp || q->frame < 5))
+            e.wakeIn += 12;
+    }
+    if (e.self >= kRecoilGuardStand && e.self <= kRecoilGuardCrouch &&
+        e.cancellable && !e.frozen && !e.otherHeight && e.foe >= kFirstCharacterAction &&
+        e.foe < 505 && e.distance < 165) {
+        e.jabContact[0] = JabContact(p, q, toward, 0xc8);
+        e.jabContact[1] = JabContact(p, q, toward, 0xcc);
+    }
+    if (e.otherHeight && (e.height || e.foe == kDashForward ||
+        e.foe == kAirRecoveryForward || e.foe == kAirRecoveryBack) && e.distance < 125 &&
+        e.cancellable && !e.protectedThrow && !e.invulnerable)
+        e.airThrow = ProjectAirThrow(p, q, toward);
     Objects(e, p, p, toward);
     Objects(e, q, p, toward);
     return e;

@@ -523,8 +523,9 @@ and supers it submits the character's command ID after both pads have been
 read. Each character's `StartCommand` checks resources, state and cancels.
 The rules also discard unintended special commands from the pad history,
 so a forward step followed by 236 cannot turn a planned shot into 623.
-On hit, [CPU COMBO](#the-cpus-combos) takes over if enabled and a usable file
-is available. Otherwise the game's CPU handles that hit reaction. Rules resume
+On hit, after any short confirm described below, [CPU COMBO](#the-cpus-combos)
+takes over if enabled and a usable file is available. Otherwise the game's CPU
+handles the remaining hit reaction. Rules resume
 at knockdown or the end of hitstun. The rules need no agent files, Python
 runtime or data tables beyond the game itself.
 
@@ -538,7 +539,65 @@ combo planner has its own randomness and time budget.
   boxes and active projectiles. A new threat can interrupt a walk or dash.
   Level 4 sometimes releases horizontal input before contact to arm EFZ's
   recoil guard. The CPU reads its own RG window and only counters after
-  seeing an RG or during its wake-up buffer.
+  seeing an RG or during its wake-up buffer. It holds guard through
+  uncancellable RG frames, including while buffering a reversal. EX
+  Nanase's crouch RG stays locked for 66 ticks. A second hit on tick
+  61 or 64 can catch a released direction before any counter starts.
+- After its own RG the CPU can use a tested reversal, jab or keep
+  guarding. For a ground jab it checks the first active boxes of 5A and
+  2A against the opponent's projected hurtboxes, then picks the faster
+  one that reaches before the next strike or shot. Air RG can use j.A.
+  This restriction covers the first free frame after RG. Level 4 ExNanase
+  can answer Mishio's far 5B and Sayuri's 2B at 66–118 pixels. Once the
+  guarded strike has no hits left, she can use 2B if the hurtbox is still
+  extended into jab range and no strike or shot is due within nine frames.
+  Ordinary pressure, hit confirms and whiff punishes still have access to B.
+- Level 4 ExNanase walks up to a downed Mishio. In neutral she saves
+  forward runs for distances over 225 pixels or projectile cover. Her
+  run takes at least 60 ticks to brake. At Mishio's far 5B distance
+  (90 pixels or more) she takes a short step instead of opening with
+  an uncovered 2B. If already running, she can interrupt the startup of
+  5A or far 5B with dash 2A. See the [Mishio tests](cpu-matrix.md#approaching-mishio).
+- Against Sayuri, level 4 ExNanase walks through midrange to keep guard
+  available. She avoids contesting 2B with an uncovered B or 2B and
+  waits out ground and air 236 startup while the star accelerates. All
+  level 4 characters stop pressing attacks and can walk closer during
+  Sayuri's 214 stance. The last high or low parry flag marks the end of
+  the active window. On a miss there are 21 frames of recovery. ExNanase
+  uses close 5B within 50 pixels or 2B at 50–99 pixels when time permits.
+  An imminent projectile takes priority, and an attack already underway
+  can still trigger the parry.
+- For wake-up pressure, level 4 ExNanase can walk into forward-jump range
+  and take off 36–38 frames before the opponent rises. She presses j.C
+  on the descent with up to 14 frames left, so it stays active across
+  wake-up. The same input can hit in front or cross over depending on
+  spacing and available room. Hit confirms go to the combo player.
+- Air defence uses the predicted contact frame of the strike or projectile.
+  [CanGuard](../src/player.cpp) checks `kAttackGuardAir` (0x04). Without
+  that bit, an airborne defender needs an RG window of at least 30 ticks.
+  Unblockable attacks (0x80) defeat both. The defender also needs a frame
+  that allows guard, except for the separate recoil counter check.
+  Level 4 avoids uncovered low air dashes into Mishio's 5C and Sayuri's
+  2B. Sayuri's active 2B boxes have flags 0x1b. EX Nanase
+  cannot guard during the first six frames of her forward air dash.
+- Against Ayu, level 4 ExNanase avoids uncovered low air dashes and
+  prioritizes air RG against 2B (0x2013) over an air throw. She holds
+  back through 623A/B/C, which allow ordinary air guard. On the ground
+  she walks into 2A range instead of opening with an uncovered B or 2B.
+  Ayu's close B starts in 5 frames inside 70 pixels. Her far B starts
+  in 7 and reaches a standing ExNanase at 105 pixels. Before awakening,
+  both of ExNanase's Bs start in 6 frames and far B reaches a standing
+  Ayu at 89 pixels. She can still punish a whiff with 2B.
+- If a blocked far B pushes ExNanase to 112–132 pixels, she can answer
+  with 214A to catch Ayu walking back in or pressing B again. The
+  animation enables IC even on a miss. She waits for the first hit and
+  Ayu's burn reaction before spending IC. With one bar she chases with
+  662C into 214214A. With less meter she starts 66B within 94 pixels
+  and hands off to the community combo player, which can link 662A.
+- Against Ayu, level 4 ExNanase keeps 2C for intercepting dashes. Within
+  125 pixels she guards a falling, air recovering or j.A opponent when
+  no air throw is available. Ayu can cross over during 2C's 10 frames
+  of startup or air RG into j.A during its recovery.
 - Ground pokes use measured contact times and ranges against crouching Ayu.
   Close and far B use each character's distance threshold. The opponent's
   last active box and remaining animation guide whiff punishment. Cancels,
@@ -546,12 +605,112 @@ combo planner has its own randomness and time budget.
 - Ayu, Mayu, Sayuri, Nayuki, Akiko, Kanna and Misuzu use 66 as an airborne
   approach. Mai hops low and Kaori steps. The CPU walks when it needs to
   stay grounded and stop near a rising opponent.
+- Level 4 Sayuri checks low approaches with 2B and uses air 236A or
+  236B at range. On knockdown she times a forward jump or short 66
+  so j.B is active as the opponent rises. When she has IC and enough
+  time she can release a low 236A star, cancel into IC and approach
+  behind it. A second 66 can cross over before the star arrives if
+  there is space past the opponent. The combo player takes over on hit.
+- Levels 3 and 4 can jump to air throw a rising 66. They leave time to
+  see Ayu, Sayuri and Misuzu take off at midrange. Once airborne, the CPU
+  checks where the opponent's push box will be when air 6C becomes active
+  two frames later. It can wait up to three frames for the gap to close
+  and gives the throw priority over an air normal if it will land in time.
+  Level 4 also projects forward and backward air recoveries up to 14 frames
+  ahead to decide whether to jump after the opponent.
+- Level 4 can walk in after a blocked 2A, then jab or throw once throw
+  protection expires. A jump or incoming attack interrupts the walk.
+  From farther out it can jump forward into a low air dash and press j.A
+  or j.B according to the projected gap. A blocked j.A can lead into j.B.
+- ExNanase's j.B hits 68–98 pixels above her feet. In neutral, level 4
+  projects the gap 9 frames ahead and uses j.B when the opponent will
+  be 32–86 pixels higher and 14–58 pixels away. She prefers j.A at
+  similar heights and can use j.C when descending from above. After
+  a blocked j.A she only chains j.B against a higher opponent. These
+  checks leave the community combo player's routes unchanged.
+- With community combos enabled, level 4 ExNanase tries three timings
+  from replay 198 when j.A opens an air-to-air combo with a jump left.
+  The planner simulates j.B, forward double jump, delayed j.B, j.C,
+  landing 5A, near 5B, far 5B and 6C against an opponent attempting
+  air recovery. Landing 5A must connect for the route to score. The
+  planner can switch to a stronger continuation on subsequent hits.
+- [ExNanase](cpu-matrix.md#exnanase-level-4-baseline) uses 6C without IC
+  only within nine pixels of maximum reach against a stationary target.
+  The limit depends on the opponent's standing or crouching hurtbox.
+  At closer ranges she reserves IC for a blocked 6C or dash 2B. Without
+  IC she runs closer for dash 2A. A walking opponent projected to enter
+  214A's range in 20 frames can draw a shot. Jump startup rules it out.
+- When the opponent has at most 55 pixels behind them, level 4 ExNanase
+  can link 6C, IC, 6C. The rules retain control through the first standing
+  frame after IC and hand the follow-up to the combo controller. In
+  midfield the launch carries the opponent out of reach, so the combo
+  controller receives the first hit immediately.
+- On a fresh grounded 2B hit, level 4 ExNanase chooses 5C or 6C using
+  the opponent, hit reaction, distance at contact and her awakening state.
+  She hands off when 6C starts. On the closer route she confirms 5C into
+  214A, then yields unless she can dash and afford both IC and one bar.
+  With those resources she waits for 214A to hit, cancels into IC, runs
+  to within 81 pixels (74 awakened) and confirms 662C into 214214A.
+  The combo controller takes over as soon as the super starts. Airborne
+  2B hits and unmeasured 2B matchups go straight to the controller.
+- Against ExNanase, every level 4 rules CPU guesses a grab escape at
+  the hold and again on each A, AA or AB follow-up. Each state remembers
+  its own branch frequencies, starting with one count each. The CPU
+  presses C to escape A or B to escape B, releasing between presses.
+  It learns the branch from the next animation or a successful escape.
+  A release without a follow-up cannot be escaped this way.
+- When level 4 ExNanase lands the A slam, the knockdown hands control
+  back to the rules CPU. With one bar she favours AB. With two she can
+  follow AA or AB with a second paid branch, favouring AAB and ABA.
+  Each stage keeps one choice through its input window. If the opponent
+  escapes, she favours the other branch next time at that stage. The
+  initial hold and juggles after a B toss stay with the combo controller.
 - Kaori's 66 has a 20-pixel hurtbox on animation frames 2–5 (ticks
   12–44). She can slip under high attacks and projectiles, but low hits
   and throws still connect. Levels 3 and 4 check the visible boxes and
   allow time for both forward taps and the four-frame startup. During
   the follow-up window she can stay low through an incoming hit, then
-  use 66A up close or 66B for extra reach.
+  use 66A up close, 66B for extra reach or 66C at level 4 against a
+  grounded opponent farther out.
+- Sleeping Nayuki (`nayuki`, also `nayuki2`) eats jam with 5D when
+  she has fewer than nine levels and can finish safely. She gains a level
+  on frame 28 and needs 46 frames to regain control. The CPU counts
+  the opponent's remaining knockdown and wake-up time, allowing for a
+  dash and a poke if they can move sooner. At 250 px or more she can
+  also eat after observing a pause or retreat on the ground. An opposing
+  object on screen prevents the attempt, even before its hitbox appears.
+  At level 4 she can end a combo early with 5C into 41236B when the
+  opponent will land before they can air recover. The roll takes about
+  70 frames at jam levels 1–3 and 55 frames at levels 4–8. With the
+  faster roll she also probes from 115–160 px with 5C and can roll
+  back on ordinary ground block or a single grounded hit.
+  After a high j.C combo she can roll back on landing instead of
+  chasing a recovery. She leaves low relaunches to the combo player
+  and avoids rolling into a corner or through a forward tech. She
+  checks the gap and remaining time again before pressing 5D.
+  After 214214 she can start 5D as soon as she regains control if
+  the opponent is still airborne and cannot recover.
+
+  When a follow-up is still in reach she weighs the damage against
+  another jam level. She keeps likely finishes, keeps attacking at
+  1,200 HP or less, and keeps the combo from seven jam levels up.
+  Otherwise she is more willing to break off with a life lead, low
+  jam, a long combo or less meter than the opponent. Each full super
+  bar and a usable IC count towards the meter comparison. The finish
+  estimate uses hit count and available resources. It does not simulate
+  the remaining combo. A completed knockdown, an opponent who has
+  already teched or a distant j.C or 214214 finish at 190 px or more
+  leaves no expected damage to trade. The safety checks still apply.
+  She projects jumps and rising dashes to the first active frame of
+  2C. Jam shortens its startup from 15 to 11 frames. The swing reaches
+  overhead and behind her, so she can catch cross-ups. Awake Nayuki
+  (`nayukib`) keeps her own anti-air choice and has no jam gauge.
+- Mayu can use 214A near a wall against a walking opponent. On the rebound
+  she aims A almost straight down or B diagonally at a grounded target.
+  At level 4 she can start 214A in the air and choose C from a high
+  rebound at intermediate range. With RF she can also reach the opposite
+  wall with 214C when the opponent is cornered. She can finish a wall
+  jump that the combo CPU started.
 - Reversals can be armed during RG freeze or wake-up. The command stays
   pending through the first free frame, and clears on interruption or
   handoff. Timing and costs come from EFZ's command handlers and the tests in
@@ -597,8 +756,8 @@ python runs/hub.py upload --into cpu ~/dev/efz/tmp/cpu-combos/*.efzagent \
 A character with no file there keeps the CPU's own combos; the log says so at the fight.
 
 **How it plays.** The file's player watches the whole fight, including neutral played
-by either the original CPU or CPU RULES. During the opponent's hit reaction before
-knockdown the file supplies the controls with `CPlayer::m_cpu` off. Once the opponent is out of the hit
+by either the original CPU or CPU RULES. After handoff the file supplies the
+controls with `CPlayer::m_cpu` off. Once the opponent is out of the hit
 reaction, down, or the round over, the CPU has the side back. The file's player sees what
 the CPU pressed in the frames it played, as its own inputs (`Player::Played`).
 

@@ -335,14 +335,15 @@ and a playlist of matches. A [system tutorial](https://youtu.be/yp99e1NoKw4) and
 | Ikumi (`ikumi`, 14) | A- | [video, 5:40](https://youtu.be/_WUdWVUFZiw?t=5m40s) | [playlist](https://www.youtube.com/playlist?list=PL3AkRwuxKomkJjjjahA0JrK7I2jAZyovx) |
 | Rumi Nanase (`nanase`, 0) | C | [video, 3:15](https://youtu.be/xX7PG3B-sJg?t=3m15s); Tony's [BnBs](https://www.nicovideo.jp/watch/sm21225769), [Theory of Rumi RPS](http://www.twitlonger.com/show/n_1sqgmsn), [Rumi's Delayed Home Run](http://www.twitlonger.com/show/n_1sqh199) | [playlist](https://www.youtube.com/playlist?list=PL3AkRwuxKomnTqdjmzJOF8JOFQj0_J3Ck) |
 | Kano (`kano`, 20) | C | [video, 12:10](https://youtu.be/_WUdWVUFZiw?t=12m10s), [BnB combo video](https://youtu.be/6nAFNdH0RKo) | [playlist](https://www.youtube.com/playlist?list=PL3AkRwuxKommgVe0xQQXHpvfBnZvZ1Bn8) |
-| Nayuki, asleep (`nayukib`, 17) | "Neyuki" | [video, 2:54](https://youtu.be/vFQxBwmfEUY?t=2m54s) | [playlist](https://www.youtube.com/playlist?list=PL3AkRwuxKoml3uvtIq5N1-fmH0ifUIE2E) |
+| Nayuki, asleep (`nayuki`, 10) | "Neyuki" | [video, 2:54](https://youtu.be/vFQxBwmfEUY?t=2m54s) | [playlist](https://www.youtube.com/playlist?list=PL3AkRwuxKoml3uvtIq5N1-fmH0ifUIE2E) |
 
 The two videos are "EFZ Okizeme Basics" Part 1 (the ONE characters, so Mizuka is
 Mizuka Nagamori and Rumi is Rumi Nanase) and Part 2 (Kanon characters); the third
 (Akiko, Ikumi, Kano) is presumably the series' next part. Unknown is taken to be
 `mizukab`, the selectable version of the eternal world's boss (`mizuka`, 24, isn't on
-the select screen); to be confirmed in the game. Nayuki asleep is `nayukib` (CNayukiB,
-[naming/mizuka-mizukab-nayuki-nayukib.md](naming/mizuka-mizukab-nayuki-nayukib.md)).
+the select screen); to be confirmed in the game. Sleeping Nayuki (`nayuki`, 10)
+has the jam gauge. Awake Nayuki is `nayukib` (17). See the
+[character notes](naming/mizuka-mizukab-nayuki-nayukib.md).
 
 Tony's two Rumi texts are the only written strategy in the list: her mixups as rock,
 paper, scissors, and a delayed Home Run. That is the structure trait 4's decision
