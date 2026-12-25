@@ -233,6 +233,12 @@ bool SayuriShot(int action)
            (action >= CSayuri::kAir236A && action <= CSayuri::kAir236C);
 }
 
+bool ShioriBeam(int action)
+{
+    return (action >= CShiori::k236A && action <= CShiori::k236C) ||
+           (action >= CShiori::kAir236A && action <= CShiori::kAir236C);
+}
+
 bool RG(int action) { return action >= 0xa8 && action <= 0xaa; }
 bool Guarding(int action) { return (action >= 0x96 && action <= 0x9c) || RG(action); }
 
@@ -329,7 +335,10 @@ void Neutral::Reset()
     think = hold = dash = slip = guardPlan = specialWait = walk = grabButton = 0;
     reverse = punish = false;
     reply2A = -1;
+    wakeWatch = 0;
     shotHit = 0;
+    maiPressure = 0;
+    maiMix = Mix::None;
     command = buffered = grabFollow = 0;
     lastGuard = Back | Down;
 }
@@ -509,6 +518,151 @@ int Neutral::Pressure(const Exchange& e)
     return F;
 }
 
+// The familiar reads its own command while Mai moves, attacks or RCs.
+// Never replace a body special or turn a summon/recall into an order.
+void Neutral::DirectFamiliar(const Exchange& e, int input)
+{
+    int gap = e.familiarGap;
+    if (command != kCmdNone || (input & kInputD) || gap < 0 || e.seal >= 2 ||
+        e.self == CMai::kSummonFamiliar || e.self == CMai::kRecallFamiliar ||
+        Guarding(e.self) || (e.self >= kFirstHitReaction && e.self <= kLastHitReaction))
+        return;
+    uint8_t cover = gap <= 82 ? int(CMai::kCmd412D) : int(kCmd214D);
+    if (Knockdown(e.foe)) {
+        // 412D strikes about 20 frames after the order. Give the
+        // travelling attack more time when the familiar is farther out.
+        int lead = gap <= 82 ? 20 : 8 + gap / 12;
+        if (maiMix != Mix::Moon && e.self != CMai::kAir623A &&
+            e.wakeIn && e.wakeIn <= lead && e.wakeIn >= lead - 6)
+            command = cover;
+    } else if (!e.invulnerable && e.otherHeight < 55) {
+        if (e.recoilCounter || RG(e.foe)) {
+            // Let the RG freeze run down. Catch the first counterpoke
+            // without taking the back input away from RecoilCounter.
+            if (!RG(e.foe) || seen >= (gap <= 58 ? 27 : 21))
+                command = gap <= 58 ? kCmd22D : kCmd214D;
+        } else if (e.self == CMai::kAir623A && Guarding(e.foe)) {
+            // A low j.623A touches around frame 15. Aim just past
+            // medium blockstun (~40F), while Mai is still in the air.
+            if (age >= (gap <= 48 ? 37 : 32))
+                command = gap <= 48 ? kCmd22D : kCmd214D;
+        } else if (e.maiBlocked && !e.frozen &&
+                   (e.self == CMai::k2B || e.self == CMai::k5BFar || e.self == CMai::k5C ||
+                    e.self == CMai::k2C || e.self == CMai::k6C || e.self == CMai::k4C)) {
+            // Stagger fast orders so they don't overlap the body hit.
+            if (gap <= 82)
+                command = CMai::kCmd412D;
+            else if (age >= 30)
+                command = kCmd214D;
+        } else if (last == CMai::kSummonFamiliar && e.distance <= 155) {
+            command = cover;
+        } else if (e.foe >= kFirstCharacterAction && seen >= levels[skill].reaction &&
+                   !e.recovery && gap < 145 && e.distance < 160) {
+            command = gap <= 58 ? kCmd22D : kCmd214D;
+        } else if (e.distance >= 155 && !e.height && e.foe <= kCrouch && e.shot > 15) {
+            command = gap >= 150 ? kCmd236D : kCmd214D;
+        }
+    }
+}
+
+int Neutral::MaiPressure(const Exchange& e)
+{
+    using M = CMai;
+    int d = e.distance;
+    bool corner = 599 - e.room - d <= 65;
+    if (e.otherHeight || e.seal >= 2 || e.shot <= 10 || e.strike <= 7 ||
+        (!Knockdown(e.foe) && e.invulnerable) || d > 190)
+        return -1;
+    if (maiMix == Mix::Moon && e.self == kJumpForward) {
+        // Release up during prejump. Ground 623A would summon instead.
+        if (e.height && e.cancellable && e.height <= 35 && d <= 90)
+            command = kCmd623A;
+        return e.height > 35 ? -1 : 0;
+    }
+    if (e.self == kDashForward && maiPressure)
+        return 0; // finish the hop before pressing 2A or throwing
+    if (e.height)
+        return -1;
+    if (e.maiBlocked && e.cancellable && !RG(e.foe)) {
+        walk = 0;
+        // D cancels the recovery of a normal. Place the familiar
+        // forward for the next approach or recall one left behind.
+        if (e.familiarGap > 160 && (e.self == M::k5C || e.self == M::k2C || e.self == M::k6C))
+            return kInputD;
+        if (e.shotReady && (e.self == M::k2C ||
+            (!corner && (e.self == M::k5C || e.self == M::k2B || e.self == M::k6C))))
+            return F | kInputD;
+        if (!corner && !maiPressure)
+            return -1;
+        if (e.self == M::k2A || e.self == M::k5A)
+            return d < 56 ? B : Down | B;
+        if (e.self == M::k5BClose) {
+            if (maiMix == Mix::None) {
+                if (d <= 69 && e.familiarGap >= 0 && Chance(65))
+                    maiMix = Mix::Moon;
+                else
+                    maiMix = d <= 53 && Chance(35) ? Mix::Throw : Mix::Low;
+            }
+            if (maiMix == Mix::Moon)
+                return Up | F;
+            if (maiMix == Mix::Throw)
+                return 0;
+            return Down | B;
+        }
+        if (e.self == M::k2B || e.self == M::k5BFar)
+            return d <= 80 ? C : F | C;
+        if (e.shotReady && (e.self == M::k5C || e.self == M::k6C || e.self == M::k4C)) {
+            if (d <= 105 && Chance(30))
+                return F | kInputD;
+            if (e.self == M::k6C || d > 104)
+                command = d > 120 ? kCmd623B : kCmd623A;
+            else
+                command = kCmd236B;
+            return 0;
+        }
+    }
+    if (e.self > kCrouch && e.self != kStandUp && e.self != kCrouchDown &&
+        e.self != kLand)
+        return -1;
+    // Low moon arrives in about 19 frames. Reserve the idle familiar
+    // for the landing instead of spending both attacks on wake-up.
+    if (e.wakeIn == 20 && d <= 65 && e.familiarGap >= 0 && e.cancellable &&
+        maiPressure && Chance(40)) {
+        maiMix = Mix::Moon;
+        return Up | F;
+    }
+    if (Knockdown(e.foe) && e.wakeIn && e.shotReady && e.cancellable) {
+        if (e.wakeIn >= 40 && d <= 115)
+            return kInputD | (d > 58 ? F : 0);
+        int arrival = 21 + std::max(0, d - 50) / 5;
+        if (e.wakeIn >= arrival && e.wakeIn <= arrival + 2) {
+            command = kCmd236B;
+            return 0;
+        }
+    }
+    if (!maiPressure || !e.cancellable || RG(e.foe) || e.foe >= kFirstCharacterAction)
+        return -1;
+    think = walk = 0;
+    if (dash && taps)
+        return --taps ? dashDir : 0;
+    if (d >= 73 && !e.seal && !dash && (e.familiarAttack || Guarding(e.foe)))
+        return Dash(e, F, 1);
+    if (dash) {
+        dash = 0;
+        return F;
+    }
+    if ((d >= 55 && maiMix != Mix::Throw) || e.wakeIn > 5)
+        return F;
+    if (maiMix == Mix::None)
+        maiMix = d <= 45 && Chance(30) ? Mix::Throw : Mix::Low;
+    if (maiMix == Mix::Throw) {
+        if (e.foe <= kCrouch && d < 30 && !e.protectedThrow)
+            return F | C;
+        return F;
+    }
+    return Down | A;
+}
+
 int Neutral::Air(const Exchange& e)
 {
     int dx = e.distance - 4 * e.closing;
@@ -615,10 +769,15 @@ int Neutral::Ground(const Exchange& e)
         return Hold(d < 125 ? Back : F, next);
     }
     if (Knockdown(e.foe)) {
-        // Community EX Nanase setups take off around 38F before wake-up.
-        // The same jump lands on either side at about 80 and 100 px.
         if (skill == 3 && id == 12 && e.foe == kLyingDown && e.wakeIn >= 36 &&
             e.self <= kCrouch && e.cancellable && e.seal < 3 && e.shot > 20 && d <= 145) {
+            // A normal forward jump travels about 100 px in 45F. Take
+            // off early to land on either side with time for a 4F low.
+            // Awake Nayuki often RGs the overhead into a landing punish.
+            if (e.wakeIn == 48 && !e.awakened && d >= 36 && d <= 136 &&
+                (other == 17 || Chance(50)))
+                return Up | F;
+            // Later takeoff keeps the community j.C overhead timing.
             if (e.wakeIn <= 38 && d >= 68 && d <= 112)
                 return Up | F;
             if (d > 104)
@@ -745,6 +904,11 @@ int Neutral::Ground(const Exchange& e)
     // far B. Walk to 2A range without committing to a run.
     if (vsAyu && !e.cover && (poke == B || poke == (Down | B)))
         return d < 60 ? Down | A : F;
+    // A missed far B leaves the bat in range of Shiori's slower far B.
+    // Walk through the gap without committing to a dash or another poke.
+    if (skill == 3 && id == 12 && other == 8 && !e.cover &&
+        d > 65 && (poke == B || poke == (Down | B)))
+        return F;
     if (poke && (advance || e.closing > 0 || d < 49 || Chance(72)))
         return poke;
 
@@ -839,10 +1003,14 @@ int Neutral::ConfirmExNanase(const Exchange& e)
 {
     if (id != 12 || skill != 3)
         return -1;
-    // Cancel only the defensive 2A into B. Let the combo player take
-    // over as soon as 5B starts, with its input history still warm.
-    if (reply2A >= 0 && e.self == Ex::k2A && e.comboHits == 1 && e.connected)
-        return reply2A++ == kCpuLead ? B : 0;
+    // Crouching hitstun and pushback can take the opponent below
+    // close 5B even when it would hit their idle crouch. Use 2B for
+    // that cancel and hand either medium back to the combo player.
+    if (reply2A >= 0 && e.self == Ex::k2A && e.comboHits == 1 && e.connected) {
+        if (reply2A++ != kCpuLead)
+            return 0;
+        return e.foe == kHitCrouchLight && e.distance < styles[id].farAt ? Down | B : B;
+    }
     if (e.self == Ex::k2B && e.comboHits == 1 && e.connected) {
         if (e.foe != kHitStandLowMedium && e.foe != kHitCrouchMedium)
             return -1;
@@ -895,6 +1063,60 @@ int Neutral::ConfirmExNanase(const Exchange& e)
     }
 }
 
+int Neutral::BaitNayuki(const Exchange& e)
+{
+    bool free = e.self <= kCrouch || e.self == kCrouchDown || e.self == kStandUp ||
+                e.self == kLand;
+    if (e.height || (!free && !Guarding(e.self)))
+        return -1;
+    // The super's object can hit several times after the body passes.
+    if (e.foe == CNayukiB::k236236B && e.distance <= 140 &&
+        (!e.recovery || e.foeObject))
+        return Back | Down;
+    if (e.shot <= 10)
+        return -1;
+    if (e.foe == CNayukiB::k623C || e.foe == CNayukiB::k412C ||
+        e.foe == CNayukiB::k214C) {
+        // 623C rearms high above us. 412C ends overhead and 214C
+        // loops until landing. Don't jab out of RG between swings.
+        dash = think = walk = 0;
+        // Crouch after blocking the middle swing to let her cross
+        // over in open space. Stand for the overhead if it reaches.
+        if (e.foe == CNayukiB::k412C && Guarding(e.self) && !RG(e.self))
+            return RecoilGuard(e);
+        if (!e.recovery || e.invulnerable || !free || e.frozen)
+            return e.foe == CNayukiB::k623C ? Back | Down : Back;
+        if (e.otherHeight)
+            return e.distance > 40 ? F : Down;
+        int poke = Opener(styles[id], e.distance, e.recovery, false);
+        if (poke)
+            ++stats.punishes;
+        return poke;
+    }
+    if (!free || e.frozen)
+        return -1;
+    // Keep the guard through the first sight of a wake-up button.
+    // Otherwise the one-frame reaction delay can start a losing 5B.
+    if (wakeWatch && e.strike <= 14)
+        return RecoilGuard(e);
+    if (!e.foeRF && e.foePower < 2000 && wakeHabit < 2)
+        return -1;
+    // The 48F jump still leaves time to guard on landing. Skip the
+    // late overhead and stand just outside her 30 px throw range.
+    if ((e.foe == kWakeUp || e.foe == kLyingDown) && e.wakeIn && e.wakeIn <= 38 &&
+        e.distance <= 145) {
+        dash = think = walk = 0;
+        if (e.wakeIn > 6 && e.distance < 32 && e.room > 4)
+            return Back;
+        if (e.wakeIn > 5 && e.distance > 36)
+            return F;
+        return e.wakeIn <= 2 ? Back | Down : Down;
+    }
+    if (wakeWatch && e.foe <= kCrouch)
+        return Back | Down;
+    return -1;
+}
+
 int Neutral::Decide(const Exchange& e)
 {
     const Skill& l = levels[skill];
@@ -923,6 +1145,11 @@ int Neutral::Decide(const Exchange& e)
     if (hit && !rising) {
         buffered = 0;
         dash = think = walk = 0;
+        // Ice can end and a meaty can connect in the same simulation
+        // tick. Start guarding on the last two grounded sprites.
+        if (skill == 3 && (e.self == kEncased || e.self == kEncased2) &&
+            !e.height && e.stepFrame >= 3 && std::min(e.strike, e.shot) <= 4)
+            return RecoilGuard(e);
         // Hold reads only on sprite frame 2. FollowA resets its latch
         // on frame 1. Release between presses to cover either startup.
         if (grabButton)
@@ -948,6 +1175,11 @@ int Neutral::Decide(const Exchange& e)
     // Repeating the jab here lets two rules CPUs trade RC indefinitely.
     if ((recoil || released) && recoilReply)
         return RecoilGuard(e);
+    if (skill == 3 && id == 12 && other == 17) {
+        int bait = BaitNayuki(e);
+        if (bait >= 0)
+            return bait;
+    }
     if (recoil || rising) {
         // RG can still be frozen when the command is first submitted.
         const auto* r = Available(styles[id], e);
@@ -984,10 +1216,21 @@ int Neutral::Decide(const Exchange& e)
     }
     if (e.frozen)
         return 0;
+    if (skill == 3 && id == 2) {
+        int input = MaiPressure(e);
+        if (input >= 0)
+            return input;
+    }
+    // Landing cuts off the whiffed j.C. Check the actual gap after
+    // pushback and use a direction-neutral low even if we crossed over.
+    if (skill == 3 && id == 12 && e.self == kLand && last == Ex::kJumpC &&
+        e.foe == kWakeUp && e.wakeIn > 0 && e.wakeIn <= 4 && e.cancellable &&
+        e.distance <= styles[id].pokes[1].reach && std::min(e.shot, e.strike) > 5)
+        return Down | A;
     if (skill == 3 && id == 12 && e.self == kJumpForward && Knockdown(e.foe) &&
         e.shot > 14) {
-        // Let the long active window overlap the first vulnerable frame.
-        // Keep moving across the opponent instead of air dashing early.
+        // Same button timing for both jumps. The early one lands
+        // during wake-up and the late one keeps j.C active through it.
         think = dash = 0;
         return e.wakeIn && e.wakeIn <= 14 && e.height && e.fall >= 0 &&
                e.distance <= 66 && e.cancellable ? C : 0;
@@ -1106,6 +1349,15 @@ int Neutral::Decide(const Exchange& e)
         specialWait = 120;
         command = kCmd214A;
         return 0;
+    }
+    // Shiori's beam has no active box for its first nine ticks. Stop
+    // advancing during startup, then guard from spawn through the gaps.
+    if (ShioriBeam(e.foe) && skill == 3 && id == 12 && other == 8 &&
+        seen >= l.reaction && e.distance <= 380 && (e.foeObject || seen < 15)) {
+        dash = think = walk = 0;
+        if (!e.foeObject)
+            return e.height ? 0 : Down;
+        return e.height ? Back : Back | Down;
     }
     // A threat can interrupt movement, even in the middle of 66.
     int guard = Guard(e);
@@ -1260,11 +1512,44 @@ uint8_t Neutral::Step(const Exchange& e)
     }
     if (std::min(e.strike, e.shot) > 14)
         guardPlan = 0;
+    if (skill == 3 && id == 2) {
+        if (Guarding(e.self) || (e.self >= kFirstHitReaction && e.self <= kLastHitReaction) ||
+            e.otherHeight || e.distance > 190 || e.foe >= kFirstCharacterAction)
+            maiPressure = 0;
+        else if (e.familiarAttack || e.self == CMai::kSummonFamiliar ||
+                 (Guarding(e.foe) && 599 - e.room - e.distance <= 65))
+            maiPressure = 26;
+        else if (maiPressure)
+            --maiPressure;
+        if (!maiPressure || (last != e.self && e.self != kJumpForward &&
+            !(maiMix == Mix::Throw && e.self <= kCrouch)))
+            maiMix = Mix::None;
+    }
     int input = Decide(e);
-    // Sleeping Nayuki often steps forward after a blocked 2A. The
-    // opening for a jab closes before a medium can become active.
-    if (skill == 3 && id == 12 && (other == 10 || other == 22) &&
-        last >= kGuardStandLight && last <= kGuardCrouchHeavy &&
+    if (skill == 3 && id == 2)
+        DirectFamiliar(e, input);
+    if (skill == 3 && id == 12 && other == 17) {
+        if (e.foe == kWakeUp) {
+            wakeWatch = e.distance <= 85 ? 5 : 0;
+        } else if (wakeWatch) {
+            --wakeWatch;
+            bool attack = e.foe >= kFirstCharacterAction;
+            if (attack || Guarding(e.foe) || !wakeWatch) {
+                int change = attack ? 2 : RG(e.foe) ? 1 : -1;
+                wakeHabit = std::clamp(wakeHabit + change, 0, 3);
+                wakeWatch = 0;
+            }
+        }
+    }
+    if (id == 12 && skill == 3 && input == B && e.closeBMiss && e.distance < styles[id].farAt &&
+        !e.height && !e.otherHeight && e.self != kDashForward)
+        input = Down | A;
+    // Sleeping Nayuki steps forward after a blocked 2A. Shiori can
+    // contest any close gap with 5F near B or 2B. Keep true punishes.
+    bool nayukiReply = (other == 10 || other == 22) &&
+                       last >= kGuardStandLight && last <= kGuardCrouchHeavy;
+    bool shioriGap = other == 8 && !e.recovery && !Knockdown(e.foe);
+    if (skill == 3 && id == 12 && (nayukiReply || shioriGap) &&
         (e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown) &&
         !e.height && !e.otherHeight && e.distance <= 65 && command == kCmdNone &&
         (input == B || input == (Down | B))) {

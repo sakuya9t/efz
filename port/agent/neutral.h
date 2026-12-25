@@ -49,6 +49,9 @@ struct Exchange {
     alignas(int) bool recoilCounter = false; // our attack was RG'd, until a pattern change
     bool recoilCancel = false; // our own grounded attack connected
     bool guardLocked = false;
+    alignas(int) bool closeBMiss = false; // EX Nanase's close 5B clears the low hurtbox
+    int familiarGap = -1; // Mai's idle, commandable familiar to the opponent, px
+    bool familiarAttack = false, maiBlocked = false;
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
@@ -89,7 +92,11 @@ private:
     int walk = 0; // remaining approach frames after a blocked 2A
     bool walkThrow = false;
     int reply2A = -1; // frames since the post-block 2A hit, -1 when not armed
+    int wakeHabit = 0, wakeWatch = 0; // awake Nayuki's close wake-up replies
     int shotHit = 0; // EX Nanase 214A is hit 1 in neutral or hit 3 after 2B, 5C
+    int maiPressure = 0;
+    enum class Mix { None, Low, Moon, Throw };
+    Mix maiMix = Mix::None;
     // EX Nanase's four opportunities to guess. Keep branch counts across
     // combo handoffs, like the other opponent habits.
     int grabA[4] = {}, grabB[4] = {};
@@ -109,9 +116,12 @@ private:
     int RecoilCounter(const Exchange& e);
     int KaoriStep(const Exchange& e);
     int Pressure(const Exchange& e);
+    int MaiPressure(const Exchange& e);
+    void DirectFamiliar(const Exchange& e, int input);
     void ContinueGrab(const Exchange& e);
     int Air(const Exchange& e);
     int Ground(const Exchange& e);
+    int BaitNayuki(const Exchange& e);
     int ConfirmExNanase(const Exchange& e);
     int Decide(const Exchange& e);
 };

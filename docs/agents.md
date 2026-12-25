@@ -570,6 +570,16 @@ combo planner has its own randomness and time budget.
   (90 pixels or more) she takes a short step instead of opening with
   an uncovered 2B. If already running, she can interrupt the startup of
   5A or far 5B with dash 2A. See the [Mishio tests](cpu-matrix.md#approaching-mishio).
+- On the last two sprites of ground ice, level 4 CPUs hold the guard
+  direction for a strike or projectile due within four frames. Ice
+  can break on the same tick that Shiori's 2B hits.
+- Against Shiori, level 4 ExNanase walks into 2A range when an uncovered
+  medium poke would leave her open to far 5B. Within 65 pixels she
+  contests Shiori's five-frame close 5B and 2B with 2A and confirms
+  into a medium on hit. Whiff punishes and wake-up pressure retain their
+  normal move selection. Against ground and air 236 she stops advancing
+  during startup and guards when the object appears, covering the nine
+  ticks before its first active box and the gaps between hits.
 - Against Sayuri, level 4 ExNanase walks through midrange to keep guard
   available. She avoids contesting 2B with an uncovered B or 2B and
   waits out ground and air 236 startup while the star accelerates. All
@@ -579,11 +589,32 @@ combo planner has its own randomness and time budget.
   uses close 5B within 50 pixels or 2B at 50–99 pixels when time permits.
   An imminent projectile takes priority, and an attack already underway
   can still trigger the parry.
-- For wake-up pressure, level 4 ExNanase can walk into forward-jump range
-  and take off 36–38 frames before the opponent rises. She presses j.C
-  on the descent with up to 14 frames left, so it stays active across
-  wake-up. The same input can hit in front or cross over depending on
-  spacing and available room. Hit confirms go to the combo player.
+- Inside 50 pixels, level 4 ExNanase checks her close 5B against a
+  crouching opponent's hurtboxes at its first active frame. The lower
+  attack box ends 38 pixels above the floor. Against crouching Ikumi,
+  for example, close 5B misses at 38–49 pixels. She uses 2A when the
+  projected boxes miss. Far 5B and air attacks keep their usual rules.
+- For wake-up pressure, level 4 ExNanase varies her forward jump. Taking
+  off 36–38 frames before wake-up keeps j.C active as the opponent rises.
+  Before awakening, she can also jump 48 frames before wake-up from
+  36–136 pixels away. She takes this early jump half the time when
+  available, and always against awake Nayuki. Both jumps use j.C on
+  descent with up to 14 frames left. The early jump lands during wake-up,
+  cutting off j.C. Within 65 pixels she presses 2A on landing if the
+  opponent will rise within four frames and no immediate threat is visible.
+  Both timings can land in front or behind depending on spacing and wall
+  position. Hit confirms go to the combo player.
+- Against awake Nayuki, level 4 ExNanase watches the first five frames
+  after a wake-up within 85 pixels. An attack adds two points to her
+  estimate of resistance, an RG adds one, and a block or quiet wake-up
+  removes one. The estimate stays between zero and three across combo
+  handoffs. At two or more points, or when Nayuki has RF or two bars,
+  ExNanase skips the late jump and the landing low. She tries to wait
+  just outside throw range and guard the reply. After 623C she waits
+  through both swings and follows the descent for a grounded punish.
+  She also guards the looping 214C, the projectile from 236236B and
+  the overhead finish of 412C. The NayukiB input reader checks
+  back, down-back, down for the latter move.
 - Air defence uses the predicted contact frame of the strike or projectile.
   [CanGuard](../src/player.cpp) checks `kAttackGuardAir` (0x04). Without
   that bit, an airborne defender needs an RG window of at least 30 ticks.
@@ -648,9 +679,13 @@ combo planner has its own randomness and time budget.
   planner can switch to a stronger continuation on subsequent hits.
 - Against sleeping Nayuki, level 4 ExNanase uses 2A in place of 5B
   or 2B on the first free frame after a normal ground block when both
-  are grounded within 65 pixels. On hit she presses B eight frames
-  later and hands control to the combo player as soon as 5B starts.
-  Other 2A starters and recoil guard replies keep their usual behavior.
+  are grounded within 65 pixels. For this response and the one against
+  Shiori, she cancels a confirmed 2A eight frames later. Crouching
+  hitstun and pushback can leave close 5B out of reach, so she uses
+  2B inside 50 pixels against crouching hitstun and 5B otherwise.
+  The combo player takes over when the medium starts.
+  Outside the Shiori and sleeping Nayuki responses, 2A starters and
+  recoil guard replies keep their usual behavior.
 - Against sleeping Nayuki with four or more jam levels, level 4
   ExNanase takes a KO first. Otherwise, removing a level is worth
   600 extra points when comparing simulated damage. Four levels
@@ -699,6 +734,18 @@ combo planner has its own randomness and time budget.
   the follow-up window she can stay low through an incoming hit, then
   use 66A up close, 66B for extra reach or 66C at level 4 against a
   grounded opponent farther out.
+- Level 4 Mai uses both fighters to keep pressure after a block.
+  A plain D or 6D can cancel a grounded normal into a recall or summon.
+  With the familiar already out, Mai checks its distance to the opponent
+  and gives it independent orders, even during her own recovery. She
+  times 412D for wake-up, sends 214D across a gap, uses 236D from
+  farther away and can catch an attempted RG reply with 22D while
+  keeping her own defensive input. At the wall she can cancel into
+  236B or 623A/B, then hop back in behind the attack.
+  After a blocked close 5B she can continue low, walk in for a throw
+  once throw protection expires or jump-cancel into low-altitude
+  j.623A. She can also time j.623A for wake-up and save the familiar
+  to cover her landing on block. Hits still go to the combo player.
 - Sleeping Nayuki (`nayuki`, also `nayuki2`) eats jam with 5D when
   she has fewer than nine levels and can finish safely. She gains a level
   on frame 28 and needs 46 frames to regain control. The CPU counts

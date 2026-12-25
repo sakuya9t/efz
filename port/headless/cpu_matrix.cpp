@@ -75,6 +75,8 @@ struct Driver {
                   rules->exchangeSize == offsetof(agent::Exchange, jam) ||
                   rules->exchangeSize == offsetof(agent::Exchange, foeHp) ||
                   rules->exchangeSize == offsetof(agent::Exchange, recoilCounter) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, closeBMiss) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, familiarGap) ||
                   rules->exchangeSize == sizeof(agent::Exchange);
             if (!compatible)
                 throw std::runtime_error("incompatible CPU version (Exchange layout)");

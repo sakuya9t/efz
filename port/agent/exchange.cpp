@@ -95,13 +95,17 @@ bool NayukiIntercept(CPlayer* p, CPlayer* q, int toward, int warm)
 
 // A long poke can leave an arm in range of A even when the opponent's
 // idle hurtbox would be out of reach. Compare the first active frame of
-// the jab with the opponent's projected sprite during recovery.
-int JabContact(CPlayer* p, CPlayer* q, int toward, int move)
+// the normal with the opponent's projected sprite during recovery.
+int NormalContact(CPlayer* p, CPlayer* q, int toward, int move, int speedup = 0)
 {
     const auto& attack = p->anims[move];
-    const auto& target = q->anims[q->pattern];
+    // Crouch-down settles into a looping pose. Some characters even
+    // hold a single zero-duration sprite until down is released.
+    bool crouch = q->pattern == kCrouch || q->pattern == kCrouchDown;
+    int pose = crouch ? kCrouch : q->pattern;
+    const auto& target = q->anims[pose];
     if (!attack.frames || !target.frames || !p->m_patterns[move].frames ||
-        !q->m_patterns[q->pattern].frames || p->facing != toward)
+        !q->m_patterns[pose].frames || !target.frameCount || p->facing != toward)
         return 0;
 
     int ticks = 0, frame = q->frame, end = -int(q->timer);
@@ -112,13 +116,16 @@ int JabContact(CPlayer* p, CPlayer* q, int toward, int move)
             if (box.right <= box.left || box.bottom <= box.top)
                 continue;
             active = true;
-            while (frame < target.frameCount && end <= ticks)
-                end += std::max(1, int(target.frames[frame++].duration));
-            if (end <= ticks)
-                return 0;
-            const auto& foe = target.frames[frame - 1];
+            if (!crouch) {
+                while (frame < target.frameCount && end <= ticks)
+                    end += std::max(1, int(target.frames[frame++].duration));
+                if (end <= ticks)
+                    return 0;
+            }
+            int index = crouch ? 0 : frame - 1;
+            const auto& foe = target.frames[index];
             double gap = (q->x - p->x + q->vx * q->facing * ticks) * toward;
-            for (const auto& hurt : q->m_patterns[q->pattern].frames[frame - 1].boxes) {
+            for (const auto& hurt : q->m_patterns[pose].frames[index].boxes) {
                 if (hurt.right <= hurt.left || hurt.bottom <= hurt.top)
                     continue;
                 double left = gap + (q->facing == toward ? hurt.left - foe.x : foe.x - hurt.right);
@@ -129,7 +136,7 @@ int JabContact(CPlayer* p, CPlayer* q, int toward, int move)
         }
         if (active)
             return -1;
-        ticks += std::max(1, int(sprite.duration));
+        ticks += std::max(1, int(sprite.duration) - speedup);
     }
     return 0;
 }
@@ -239,6 +246,19 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
         if (owner != self)
             e.foeObject = true;
         const auto& o = owner->m_objects[i];
+        if (owner == self && self->m_charId == 2) {
+            // Idle has no attack boxes. Frame 3 is the first one which
+            // faces the opponent and reads D commands in UpdateObjects.
+            if (o.pattern == CMai::kObjFamiliar && o.frame > 2 && !o.hitstop &&
+                o.attackResult != 4 && o.attackResult != 5 &&
+                static_cast<CMai*>(self)->m_familiarGauge > 0)
+                e.familiarGap = int(std::abs(o.x - (*self->m_opponent)->x));
+            if (o.pattern == CMai::kObjFamiliar236B || o.pattern == CMai::kObjFamiliar623 ||
+                o.pattern == CMai::kObjFamiliar623Hit || o.pattern == CMai::kObjFamiliar22D ||
+                o.pattern == CMai::kObjFamiliar214D || o.pattern == CMai::kObjFamiliar236D ||
+                o.pattern == CMai::kObjFamiliar412D || o.pattern == CMai::kObjFamiliar412DHit)
+                e.familiarAttack = true;
+        }
         if (o.hitsLeft <= 0 || o.attackResult != 0 || o.pattern >= 505)
             continue;
         const auto& anim = owner->anims[o.pattern];
@@ -322,7 +342,14 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
     bool roll = (p->m_charId == 10 || p->m_charId == 22) && command == CNayuki::kCmd41236B &&
                 p->pattern == CNayuki::k5C && (p->m_attackResult == 3 ||
                  (p->m_attackResult == 2 && (*p->m_opponent)->IsGuarding()));
-    if (ExCancel(p, command) || roll) {
+    // D orders belong to the object. They are legal even during the
+    // owner's recovery. Only allow body specials off a blocked normal.
+    bool mai = p->m_charId == 2 &&
+        (command == kCmd22D || command == kCmd214D || command == CMai::kCmd412D ||
+         command == kCmd236D ||
+         ((command == kCmd236B || command == kCmd623A || command == kCmd623B) &&
+          p->pattern >= CMai::k5A && p->pattern <= CMai::k4C && p->m_attackResult == 2));
+    if (ExCancel(p, command) || roll || mai) {
         p->m_command = command;
         return command;
     }
@@ -401,13 +428,14 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     Exchange e;
     int toward = q->x > p->x ? 1 : -1;
     e.self = p->pattern;
+    e.stepFrame = p->frame;
     if (confirm) {
         e.comboHits = p->m_comboHits;
         e.freezeTicks = p->m_freezeTime;
         e.connected = p->m_attackResult == 3;
-        if (p->m_charId == 12)
-            e.awakened = static_cast<CEXNanase*>(p)->m_awakened == 1;
     }
+    if (p->m_charId == 12)
+        e.awakened = static_cast<CEXNanase*>(p)->m_awakened == 1;
     e.spentStrike = q->m_attackResult == 2 && !q->m_hitsLeft;
     e.cancellable = p->pattern < 505 && p->frame < p->anims[p->pattern].frameCount &&
                     p->m_patterns[p->pattern].frames &&
@@ -434,20 +462,20 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
         int familiar = static_cast<CMai*>(p)->m_familiarState;
         e.rf |= familiar == 4; // awakened Mai's 412C is free
         e.shotReady = familiar == 0;
+        e.maiBlocked = p->m_attackResult == 2 &&
+                       p->pattern >= CMai::k5A && p->pattern <= CMai::k4C;
     }
     if (p->m_charId == 4)
         e.shotReady = static_cast<CAkane*>(p)->m_helperState == 0;
     if (p->m_charId == 8)
         e.shotReady = static_cast<CShiori*>(p)->m_summonOut == 0;
-    if (p->m_charId == 9) {
+    if (p->m_charId == 9)
         e.shotReady = static_cast<CSayuri*>(p)->m_shotsOut == 0;
-        e.stepFrame = p->frame;
-    }
     // Nayuki can start 5D during the fall onto the floor, before the
     // prone period used for jump setups. Allow for the shorter lie timers.
     bool nayuki = p->m_charId == 10 || p->m_charId == 22;
     bool landing = nayuki && (q->pattern == kKnockdownHittable || q->pattern == kKnockdown);
-    bool prone = (nayuki || p->m_charId == 9 || p->m_charId == 12) &&
+    bool prone = (nayuki || p->m_charId == 2 || p->m_charId == 9 || p->m_charId == 12) &&
                  q->pattern == kLyingDown && !q->frame;
     // During 5C hitstop, project the standard launch only as far as
     // guaranteed hitstun. An earlier air recovery cancels the roll plan.
@@ -476,14 +504,16 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
             ticks += q->anims[kWakeUp].frames[i].duration;
         e.wakeIn = std::max(1, ticks / 3);
     }
+    if (nayuki || (p->m_charId == 12 && q->m_charId == 17)) {
+        e.foePower = q->m_gauge;
+        e.foeRF = q->m_rfBlue || q->m_rfGauge >= 500;
+    }
     if (nayuki) {
         int warm = static_cast<CNayuki*>(p)->m_warmUp;
         e.jam = warm;
         e.jamSetup = setup;
         e.blocked5C = p->pattern == CNayuki::k5C && p->m_attackResult == 2 && q->IsGuarding();
         e.foeHp = q->m_hp;
-        e.foePower = q->m_gauge;
-        e.foeRF = q->m_rfBlue || q->m_rfGauge >= 500;
         if (!e.height && e.otherHeight)
             e.intercept2C = NayukiIntercept(p, q, toward, warm);
         e.specialReady = warm > 1;
@@ -510,15 +540,11 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     e.recoilCancel = RecoilCancel(p);
     e.guardLocked = p->m_noGuardTime > 0;
     if (p->m_charId == 12 ||
-        (p->m_charId == 5 && (p->pattern == CMayu::k214A || p->pattern == CMayu::k214C))) {
-        e.stepFrame = p->frame;
+        (p->m_charId == 5 && (p->pattern == CMayu::k214A || p->pattern == CMayu::k214C)))
         e.approach = std::clamp(int(std::round(-q->vx * q->facing * toward * 3)), -3, 3);
-    }
     e.airDash = p->m_airDashes < airLimit && e.seal == 0;
-    if (p->m_charId == 13 && !e.height) {
+    if (p->m_charId == 13 && !e.height)
         e.stepClear = true;
-        e.stepFrame = p->frame;
-    }
     Strike(e, p, q, toward);
     if (nayuki && e.wakeIn) {
         // Two wake-ups move vertically. Mio lands early and jumps to
@@ -532,9 +558,16 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     if (e.self >= kRecoilGuardStand && e.self <= kRecoilGuardCrouch &&
         e.cancellable && !e.frozen && !e.otherHeight && e.foe >= kFirstCharacterAction &&
         e.foe < 505 && e.distance < 165) {
-        e.jabContact[0] = JabContact(p, q, toward, 0xc8);
-        e.jabContact[1] = JabContact(p, q, toward, 0xcc);
+        e.jabContact[0] = NormalContact(p, q, toward, 0xc8);
+        e.jabContact[1] = NormalContact(p, q, toward, 0xcc);
     }
+    // The low box of close 5B only reaches 38 px and stops 38 px
+    // above the floor. Check crouching attacks as well as idle crouch.
+    if (p->m_charId == 12 && !confirm && !e.height && !e.otherHeight &&
+        e.distance < 50 && e.cancellable && q->pattern < 505 &&
+        q->frame < q->anims[q->pattern].frameCount && q->m_patterns[q->pattern].frames &&
+        (q->m_patterns[q->pattern].frames[q->frame].flagsB0 & kStateCrouching))
+        e.closeBMiss = NormalContact(p, q, toward, CEXNanase::k5BClose, e.awakened ? 2 : 0) < 0;
     if (e.otherHeight && (e.height || e.foe == kDashForward ||
         e.foe == kAirRecoveryForward || e.foe == kAirRecoveryBack) && e.distance < 125 &&
         e.cancellable && !e.protectedThrow && !e.invulnerable)

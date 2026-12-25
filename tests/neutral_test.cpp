@@ -619,6 +619,30 @@ void RecoilDefence()
     CHECK(cpu.Step(air) == Back);
 }
 
+void ExNanaseCloseB()
+{
+    int highs = 0;
+    for (int seed = 1; seed <= 48; ++seed) {
+        auto choose = [seed](Exchange e, int level = 4) {
+            Neutral cpu(12, 14, level, seed);
+            return cpu.Step(e);
+        };
+        auto e = Ground(42);
+        e.foe = kCrouch;
+        int normal = choose(e);
+        int lower = choose(e, 3);
+        e.closeBMiss = true;
+        CHECK(choose(e) == (normal == B ? Down | A : normal));
+        CHECK(choose(e, 3) == lower);
+        highs += normal == B;
+        e.distance = 50;
+        int far = choose(e);
+        e.closeBMiss = false;
+        CHECK(choose(e) == far);
+    }
+    CHECK(highs > 0);
+}
+
 void ExNanaseSpacing()
 {
     using Ex = CEXNanase;
@@ -923,8 +947,140 @@ void AgainstSayuri()
     CHECK(rg.Step(e) == A);
 }
 
+void ExNanaseWakeBait()
+{
+    using N = CNayukiB;
+    Neutral cpu(12, 17, 4, 1);
+    auto setup = Ground(90);
+    setup.foe = kLyingDown;
+    setup.wakeIn = 38;
+    CHECK(cpu.Step(setup) == (Up | F));
+    setup.foeRF = true;
+    CHECK(cpu.Step(setup) == F);
+    setup.wakeIn = 48;
+    CHECK(cpu.Step(setup) == (Up | F));
+
+    auto land = Ground(35);
+    land.foe = kWakeUp;
+    land.wakeIn = 4;
+    land.self = kLand;
+    auto afterJump = [](Neutral& cpu, Exchange land) {
+        auto air = land;
+        air.self = CEXNanase::kJumpC;
+        air.height = 5;
+        ++air.wakeIn;
+        cpu.Step(air);
+        return cpu.Step(land);
+    };
+    land.foeRF = true;
+    CHECK(afterJump(cpu, land) == Down);
+    land.foeRF = false;
+    land.foePower = 2000;
+    CHECK(afterJump(cpu, land) == Down);
+    land.foePower = 1999;
+    CHECK(afterJump(cpu, land) == (Down | A));
+    auto rise = Ground(35);
+    rise.foe = N::k2B;
+    rise.strike = 5;
+    rise.guardMask = kAttackGuardCrouch;
+    CHECK(cpu.Step(rise) == (Back | Down));
+    cpu.Reset(); // combo handoff keeps the read, not the current watch
+    CHECK(afterJump(cpu, land) == Down);
+    cpu.Step(Ground(35));
+    rise.foe = kGuardCrouchLight;
+    rise.strike = 999;
+    cpu.Step(rise);
+    cpu.Reset();
+    CHECK(afterJump(cpu, land) == (Down | A));
+
+    // A first RG must not spend a reversal or jab into another swing.
+    for (int move : {N::k623C, N::k412C, N::k214C}) {
+        Neutral wait(12, 17, 4, 2);
+        auto e = Ground(35);
+        e.foe = move;
+        e.self = kRecoilGuardStand;
+        e.rf = true;
+        e.otherHeight = 28;
+        for (int t = 0; t < 24; ++t) {
+            CHECK(wait.Step(e) == (move == N::k623C ? Back | Down : Back));
+            CHECK(wait.Command() == kCmdNone);
+        }
+        e.self = kStand;
+        e.distance = 65;
+        e.recovery = 12;
+        CHECK(wait.Step(e) == F);
+        e.otherHeight = 0;
+        e.recovery = 7;
+        CHECK(wait.Step(e) == B);
+        CHECK(wait.stats.punishes == 1);
+        e.recovery = 3;
+        CHECK(wait.Step(e) == 0);
+    }
+    auto super = Ground(70);
+    super.foe = N::k236236B;
+    super.recovery = 15;
+    super.foeObject = true;
+    CHECK(cpu.Step(super) == (Back | Down));
+
+    auto rush = Ground(25);
+    rush.foe = N::k412C;
+    rush.self = kGuardStandHeavy;
+    rush.strike = 0;
+    CHECK(cpu.Step(rush) == (Back | Down));
+    rush.self = kGuardCrouchHeavy;
+    rush.guardMask = kAttackGuardStand | kAttackGuardAir;
+    rush.strike = 2;
+    CHECK(cpu.Step(rush) == Back);
+}
+
 void ExNanaseJumpIn()
 {
+    // Take off from either side of the jump's travel distance. In both
+    // cases landing cancels the active j.C before the opponent rises.
+    for (int gap : {55, 125}) {
+        Neutral cpu(12, 17, 4, 1);
+        auto e = Ground(gap);
+        e.foe = kLyingDown;
+        e.invulnerable = true;
+        e.wakeIn = 48;
+        CHECK(cpu.Step(e) == (Up | F));
+        e.self = kJumpForward;
+        e.foe = kWakeUp;
+        e.height = 70;
+        e.fall = 4;
+        e.distance = gap < 100 ? 20 : 50;
+        e.wakeIn = 14;
+        CHECK(cpu.Step(e) == C);
+        e.self = CEXNanase::kJumpC;
+        e.height = 5;
+        e.wakeIn = 5;
+        CHECK(cpu.Step(e) == 0);
+        e.self = kLand;
+        e.height = e.fall = 0;
+        e.distance = gap < 100 ? 45 : 25;
+        e.wakeIn = 4;
+        auto threatened = cpu;
+        auto distant = cpu;
+        CHECK(cpu.Step(e) == (Down | A));
+        CHECK(cpu.Command() == kCmdNone);
+        e.distance = 70;
+        CHECK(!(distant.Step(e) & A));
+        e.distance = 30;
+        e.shot = 1;
+        CHECK(threatened.Step(e) == (Back | Down));
+    }
+    int early = 0;
+    for (int seed = 1; seed <= 50; ++seed) {
+        auto e = Ground(90);
+        e.foe = kLyingDown;
+        e.wakeIn = 48;
+        Neutral cpu(12, 1, 4, seed);
+        early += cpu.Step(e) == (Up | F);
+        e.awakened = true;
+        Neutral awakened(12, 17, 4, seed);
+        CHECK(!(awakened.Step(e) & Up));
+    }
+    CHECK(early > 0 && early < 50);
     for (int gap : {76, 100}) {
         Neutral cpu(12, 1, 4, 1);
         auto e = Ground(gap);
@@ -956,6 +1112,154 @@ void ExNanaseJumpIn()
     e.shot = 1;
     Neutral threatened(12, 1, 4, 1);
     CHECK(threatened.Step(e) == (Back | Down));
+}
+
+void MaiPressure()
+{
+    Neutral mai(2, 12, 4, 1);
+    auto e = Ground(88);
+    e.self = CMai::k2B;
+    e.foe = kGuardCrouchMedium;
+    // D is a pad edge on block only. It must not become a special
+    // or take a confirmed hit away from the combo player.
+    CHECK(mai.Step(e) == 0);
+    e.maiBlocked = true;
+    CHECK(mai.Step(e) == (F | D) && mai.Command() == kCmdNone);
+    e.comboHits = 1;
+    CHECK(mai.Step(e) == 0 && mai.Command() == 0);
+    e.comboHits = 0;
+    e.self = CMai::k2C;
+    e.shotReady = false;
+    e.familiarGap = 200;
+    CHECK(mai.Step(e) == D && mai.Command() == kCmdNone);
+    e.familiarGap = 42;
+    e.cancellable = false;
+    CHECK(mai.Step(e) == 0 && mai.Command() == CMai::kCmd412D);
+    e.seal = 2;
+    mai.Step(e);
+    CHECK(mai.Command() == kCmdNone);
+    mai.Reset();
+    e.seal = 0;
+    e.self = CMai::k5C;
+    e.foe = kRecoilGuardCrouch;
+    e.recoilCounter = true;
+    for (int i = 0; i < 20; ++i) {
+        mai.Step(e);
+        CHECK(mai.Command() == kCmdNone);
+    }
+    e.foe = CEXNanase::k5BFar;
+    e.strike = 3;
+    mai.Step(e);
+    CHECK(mai.Command() == kCmd22D);
+    e.familiarGap = 115;
+    mai.Step(e);
+    CHECK(mai.Command() == kCmd214D);
+
+    mai.Reset();
+    e = Ground(120);
+    e.room = 479;
+    e.foe = kGuardCrouchHeavy;
+    e.self = CMai::k6C;
+    e.maiBlocked = true;
+    CHECK(mai.Step(e) == 0 && mai.Command() == kCmd623A);
+    e.distance = 135;
+    e.room = 464;
+    CHECK(mai.Step(e) == 0 && mai.Command() == kCmd623B);
+    e = Ground(100);
+    e.foe = kLyingDown;
+    e.wakeIn = 31;
+    CHECK(mai.Step(e) == 0 && mai.Command() == kCmd236B);
+    e.shotReady = false;
+    e.familiarAttack = true;
+    e.foe = kGuardCrouchMedium;
+    e.wakeIn = 0;
+    CHECK(mai.Step(e) == F);
+    CHECK(mai.Step(e) == 0);
+    CHECK(mai.Step(e) == F);
+    e.self = kDashForward;
+    e.height = 3;
+    CHECK(mai.Step(e) == 0);
+    e = Ground(165);
+    e.shotReady = false;
+    e.familiarGap = 160;
+    mai.Step(e);
+    CHECK(mai.Command() == kCmd236D);
+    e.self = kGuardCrouchLight;
+    mai.Step(e);
+    CHECK(mai.Command() == kCmdNone);
+
+    int moon = 0, jumpCancel = 0, low = 0, throws = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        Neutral cpu(2, 12, 4, seed);
+        e = Ground(35);
+        e.room = 564;
+        e.foe = kLyingDown;
+        e.wakeIn = 45;
+        CHECK(cpu.Step(e) == D);
+        e.shotReady = false;
+        e.self = CMai::kSummonFamiliar;
+        e.familiarGap = 35;
+        cpu.Step(e);
+        CHECK(cpu.Command() == kCmdNone);
+        e.self = kStand;
+        e.wakeIn = 20;
+        if (cpu.Step(e) == (Up | F)) {
+            CHECK(cpu.Command() == kCmdNone);
+            e.self = kJumpForward;
+            e.wakeIn = 19;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+            e.height = 12;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd623A);
+            e.self = CMai::kAir623A;
+            e.wakeIn = 15;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+            e.foe = kGuardStandMedium;
+            e.wakeIn = 0;
+            e.frozen = true;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+            e.frozen = false;
+            for (int t = 2; t < 37; ++t) {
+                cpu.Step(e);
+                CHECK(cpu.Command() == kCmdNone);
+            }
+            cpu.Step(e);
+            CHECK(cpu.Command() == kCmd22D);
+            ++moon;
+        } else {
+            CHECK(cpu.Command() == CMai::kCmd412D);
+        }
+
+        cpu.Reset();
+        e = Ground(26);
+        e.room = 573;
+        e.foe = kGuardCrouchMedium;
+        e.self = CMai::k5BClose;
+        e.maiBlocked = true;
+        e.shotReady = false;
+        e.familiarGap = 25;
+        int input = cpu.Step(e);
+        if (input == (Up | F)) {
+            e.self = kJumpForward;
+            e.maiBlocked = false;
+            e.height = 10;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd623A);
+            ++jumpCancel;
+        } else if (input == (Down | B)) {
+            ++low;
+        } else {
+            CHECK(input == 0);
+            e.self = kStand;
+            e.maiBlocked = false;
+            e.protectedThrow = true;
+            CHECK(cpu.Step(e) == F);
+            e.foe = kCrouch;
+            CHECK(cpu.Step(e) == F);
+            e.protectedThrow = false;
+            CHECK(cpu.Step(e) == (F | C));
+            ++throws;
+        }
+    }
+    CHECK(moon > 0 && moon < 100 && jumpCancel > 0 && low > 0 && throws > 0);
 }
 
 void SayuriPressure()
@@ -1039,6 +1343,94 @@ void SayuriPressure()
     CHECK(switchSide(true, 519) == 0);
 }
 
+void AgainstShiori()
+{
+    // On the last sprites of ground ice the move can end between
+    // decisions. The pad must already be guarding on the thaw tick.
+    for (int state : {kEncased, kEncased2}) {
+        Neutral cpu(12, 8, 4, 1);
+        auto ice = Ground(34);
+        ice.self = state;
+        ice.foe = CShiori::k2B;
+        ice.cancellable = false;
+        ice.stepFrame = 2;
+        ice.guardMask = kAttackGuardCrouch;
+        ice.strike = 3;
+        CHECK(cpu.Step(ice) == 0);
+        ice.stepFrame = 3;
+        CHECK(cpu.Step(ice) == (Back | Down));
+        ice.stepFrame = 4;
+        ice.strike = 0;
+        CHECK(cpu.Step(ice) == (Back | Down));
+        ice.guardMask = kAttackGuardStand;
+        CHECK(cpu.Step(ice) == Back);
+        ice.strike = 999;
+        CHECK(cpu.Step(ice) == 0);
+        ice.shot = 1;
+        CHECK(cpu.Step(ice) == (Back | Down));
+        ice.height = 20;
+        CHECK(cpu.Step(ice) == 0);
+    }
+
+    for (int motion : {CShiori::k236A, CShiori::k236B, CShiori::k236C,
+                       CShiori::kAir236A, CShiori::kAir236B, CShiori::kAir236C}) {
+        auto beam = Ground(150);
+        beam.foe = motion;
+        Neutral cpu(12, 8, 4, 1);
+        cpu.Step(beam);
+        CHECK(cpu.Step(beam) == Down);
+        beam.foeObject = true; // before the first active box
+        CHECK(cpu.Step(beam) == (Back | Down));
+        beam.shot = 0;
+        CHECK(cpu.Step(beam) == (Back | Down));
+        beam.shot = 999; // between hits
+        CHECK(cpu.Step(beam) == (Back | Down));
+        beam.height = 40;
+        beam.self = kFall;
+        CHECK(cpu.Step(beam) == Back);
+        beam.self = CEXNanase::kJumpC;
+        CHECK(cpu.Step(beam) == 0);
+    }
+
+    // Simultaneous close presses lose to Shiori's 5F mediums. Keep
+    // close B for recovery punishes but use 2B on a crouching 2A hit.
+    auto close = Ground(44);
+    close.foe = kCrouch;
+    Neutral cpu(12, 8, 4, 1);
+    CHECK(cpu.Step(close) == (Down | A));
+    close.self = CEXNanase::k2A;
+    close.foe = kHitCrouchLight;
+    close.comboHits = 1;
+    close.connected = true;
+    for (int t = 0; t <= kCpuLead; ++t)
+        CHECK(cpu.Step(close) == (t == kCpuLead ? Down | B : 0));
+    close.self = CEXNanase::k2B;
+    CHECK(cpu.Step(close) == 0 && cpu.Command() == 0);
+    auto punish = Ground(44);
+    punish.foe = CShiori::k5C;
+    punish.recovery = 14;
+    cpu.Reset();
+    cpu.Step(punish);
+    CHECK(cpu.Step(punish) == B);
+
+    for (int seed = 1; seed <= 32; ++seed) {
+        Neutral walk(12, 8, 4, seed);
+        auto gap = Ground(100);
+        gap.foe = kWalkForward;
+        gap.approach = 3;
+        gap.closing = 3;
+        CHECK(walk.Step(gap) == F);
+        gap.distance = 85;
+        CHECK(walk.Step(gap) == F);
+        gap.distance = 65;
+        CHECK(walk.Step(gap) == (Down | A));
+    }
+    punish.distance = 95;
+    cpu.Reset();
+    cpu.Step(punish);
+    CHECK(cpu.Step(punish) == (Down | B));
+}
+
 void ExNanaseBlockReply()
 {
     auto reply = [](Neutral& cpu, int distance) {
@@ -1058,6 +1450,19 @@ void ExNanaseBlockReply()
     hit.connected = true;
     for (int other : {10, 22}) {
         Neutral cpu(12, other, 4, 1);
+        for (int distance : {49, 50}) {
+            for (int pose : {kHitStandLowLight, kHitCrouchLight}) {
+                cpu.Reset();
+                CHECK(reply(cpu, 44) == (Down | A));
+                auto confirm = hit;
+                confirm.distance = distance;
+                confirm.foe = pose;
+                int medium = pose == kHitCrouchLight && distance < 50 ? Down | B : B;
+                for (int t = 0; t <= kCpuLead; ++t)
+                    CHECK(cpu.Step(confirm) == (t == kCpuLead ? medium : 0));
+            }
+        }
+        cpu.Reset();
         CHECK(reply(cpu, 65) == (Down | A));
         for (int t = 0; t <= kCpuLead + 1; ++t) {
             CHECK(cpu.Step(hit) == (t == kCpuLead ? B : 0));
@@ -1793,14 +2198,18 @@ int main()
     ExNanaseFollowUps();
     RecoilDefence();
     RecoilReplies();
+    ExNanaseCloseB();
     ExNanaseSpacing();
     ExNanaseApproach();
     AgainstAyu();
     ExNanaseAirButtons();
     AgainstSayuri();
     ExNanaseJumpIn();
+    ExNanaseWakeBait();
+    MaiPressure();
     SayuriPressure();
     ExNanaseBlockReply();
+    AgainstShiori();
     ExNanaseConfirm();
     ExNanaseAirConfirm();
     ExNanaseShotConfirm();
