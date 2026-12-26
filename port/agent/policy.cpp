@@ -1217,16 +1217,8 @@ Player::Player(const Policy* policy, uint64_t seed) : policy_(policy), rng_(seed
     Reset();
 }
 
-void Player::Reset()
+void Player::StopCombo()
 {
-    // (a fall followed into the match's end is counted from the last frame it was given,
-    // before that frame is let go of)
-    if (recOpen_ && !fresh_)
-        ReactLast();
-    fresh_ = true;
-    std::fill(inputs_.begin(), inputs_.end(), 0.0f);
-    prev_ = 0;
-    pushed_ = false;
     held_ = 0;
     last_ = -1;
     bytes_ = 0;
@@ -1240,9 +1232,22 @@ void Player::Reset()
     planned_ = false;
     hitMove_ = hitAge_ = 0;
     prevHits_ = 0;
-    stats_ = RouteStats();
     if (planner_)
         planner_->Cancel();
+}
+
+void Player::Reset()
+{
+    // (a fall followed into the match's end is counted from the last frame it was given,
+    // before that frame is let go of)
+    if (recOpen_ && !fresh_)
+        ReactLast();
+    fresh_ = true;
+    std::fill(inputs_.begin(), inputs_.end(), 0.0f);
+    prev_ = 0;
+    pushed_ = false;
+    StopCombo();
+    stats_ = RouteStats();
     wasDown_ = okiWanted_ = okiPending_ = okiOn_ = pressPending_ = false;
     throwWanted_ = throwPending_ = false;
     air_ = OkiStats();
@@ -2690,15 +2695,13 @@ void Player::Result(const float* view)
     }
 }
 
-uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
+void Player::Observe(const float* view)
 {
-    pushed_ = false;
-    if (held_ > 0) {
-        held_--;
-        return bytes_;
-    }
-    if (!actionable)
-        return 0;
+    // Played can replace the policy's suggestion with the actual input,
+    // including frames the human controlled from the start.
+    inputsBefore_ = inputs_;
+    prevBefore_ = prev_;
+    pushed_ = true;
     // efz_env.history.Delay.push: the view of `delay` decisions before (a match's first
     // view fills the past).
     const int delay = policy_->delay;
@@ -2712,6 +2715,55 @@ uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
         std::copy_backward(seen_.begin(), seen_.end() - kObsDim, seen_.end());
         std::copy(view, view + kObsDim, seen_.begin());
     }
+}
+
+uint8_t ComboAssist::Step(Player& player, const float* view, bool hitReaction)
+{
+    if (!hitReaction)
+        cancelled_ = false;
+    // Never take over a trade, a block or the victim's wake-up.
+    if (hitReaction && view[kSelfHitstun] > 0)
+        cancelled_ = true;
+    bool take = hitReaction && Hits(view) > 0 && !cancelled_;
+    if (active_ && !take)
+        player.StopCombo();
+    starts += take && !active_;
+    active_ = take;
+    if (take)
+        return player.Step(view, true);
+
+    // Track the human's views and controls without sampling a move or
+    // starting a speculative plan. Played supplies the actual byte next frame.
+    player.Observe(view);
+    return 0;
+}
+
+uint8_t ComboAssist::Input(Player& player, uint8_t manual, uint8_t combo)
+{
+    // The player can hold or release the starter. A fresh press, including
+    // a direction, wins immediately and locks us out for this hit reaction.
+    bool pressed = (manual & ~previous_) != 0;
+    previous_ = manual;
+    if (active_ && pressed) {
+        active_ = false;
+        cancelled_ = true;
+        ++interrupts;
+        player.StopCombo();
+    }
+    return active_ ? combo : manual;
+}
+
+uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
+{
+    pushed_ = false;
+    if (held_ > 0) {
+        held_--;
+        return bytes_;
+    }
+    if (!actionable)
+        return 0;
+    Observe(view);
+    const int delay = policy_->delay;
     std::copy(seen_.begin() + (size_t)delay * kObsDim, seen_.begin() + (size_t)(delay + 1) * kObsDim,
               in_.begin());
     std::copy(inputs_.begin(), inputs_.end(), in_.begin() + kObsDim);
@@ -2811,9 +2863,6 @@ uint8_t Player::Step(const float* view, bool actionable, bool deterministic)
         action = ApproachAct(view, action, own);
     last_ = action;
     bytes_ = policy_->table[action];
-    inputsBefore_ = inputs_;
-    prevBefore_ = prev_;
-    pushed_ = true;
     PushInput(bytes_);
     held_ = policy_->frameSkip - 1;
     return bytes_;

@@ -58,6 +58,7 @@ void Save()
         LogWarn("options", "cannot write options.ini");
         return;
     }
+    fprintf(f, "player_combos=%d\n", PlayerCombos() ? 1 : 0);
     fprintf(f, "cpu_rules=%d\n", CpuRules() ? 1 : 0);
     fprintf(f, "cpu_combos=%d\nrecord_cpu_fights=%d\nrevival=%d\npractice_tools=%d\n"
                "replay_tools=%d\ninput_display=%d\nhole_punching_server=%s\n",
@@ -81,7 +82,9 @@ void Load()
             continue;
         std::string key = s.substr(0, eq), value = s.substr(eq + 1);
         bool on = value == "1";
-        if (key == "cpu_combos")
+        if (key == "player_combos")
+            SetPlayerCombos(on);
+        else if (key == "cpu_combos")
             SetCpuCombos(on);
         else if (key == "cpu_rules")
             SetCpuRules(on);
@@ -294,11 +297,19 @@ void BuildPages()
                nullptr,
                "ARCADE and VS CPU use rule-based spacing and defence. Turn on CPU COMBO "
                "to use the character's combo library on hit."),
+        Switch("PLAYER COMBO", PlayerCombos,
+               [] {
+                   SetPlayerCombos(!PlayerCombos());
+                   Save();
+                   LogInfo("options", "PLAYER COMBO %s", PlayerCombos() ? "on" : "off");
+               },
+               nullptr,
+               "Offline players use agents/cpu combos on hit. Press a new direction or "
+               "button to take back control until the combo ends."),
         Coming("LANGUAGE", "JAPANESE", "The game's text in another language: to come."),
         Coming("RESOLUTION", "640 X 480",
                "The picture's size: to come (the window scales it now; Alt+Enter, F11: full "
                "screen)."),
-        Coming("HD MODE", "OFF", "Higher-resolution pictures: to come."),
         Back(),
     };
     g_pages = {revivalPage, netplayPage, nativePage};

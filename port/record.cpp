@@ -1171,6 +1171,10 @@ void BeginFight(CScene3* scene)
             l.Add(",\"cpu_combo_share\":");
             l.Double(CpuComboShare(i));
         }
+        if (const char* file = PlayerComboFile(i)) {
+            l.Add(",\"player_combos\":");
+            l.String(file);
+        }
         // VS HUMAN: the agent that plays the side (agents.h), null for a person.
         if (game->m_gameMode == 4) {
             const char* agent = AgentName(i);
@@ -2123,6 +2127,7 @@ bool ReadRecordSummary(const char* path, RecordSummary* out)
         out->cpu[i] = p.Number("cpu") != 0;
         out->agent[i] = p.String("agent");
         out->cpuCombos[i] = p.String("cpu_combos");
+        out->playerCombos[i] = p.String("player_combos");
         // Records before agents were noted say nothing of who played VS HUMAN's sides.
         out->unknown[i] = !out->cpu[i] && out->mode == 4 && !p.Get("agent");
     }

@@ -96,7 +96,8 @@ netplay). Up and down choose, left, right or A change, B (or BACK, or Esc) leave
 | 4 NATIVE | CPU COMBO uses the [character's combo file](agents.md#the-cpus-combos) when available. Defaults to on. | `options.ini` |
 | | RECORD CPU FIGHTS: the fight records of ARCADE, VS CPU, PRACTICE, the demo and the replays played; off, only VS HUMAN's fights are recorded ([logging.md](logging.md)) | `options.ini` |
 | | CPU RULES enables [rule-based neutral](agents.md#rule-based-neutral) in ARCADE and VS CPU. Defaults to on. | `options.ini` |
-| | LANGUAGE, RESOLUTION, HD MODE: to come (shown, not changed) | |
+| | [PLAYER COMBO](agents.md#player-combo-assist) follows up a local human's hits. Press a new direction or button to take over. Defaults to off. | `options.ini` |
+| | LANGUAGE and RESOLUTION are placeholders. | |
 
 `EfzRevival.ini` is changed a line at a time (`port/revival/config.cpp`'s
 `SetConfigValue`): the setting's value where it is, else a line at its section's end,

@@ -841,6 +841,37 @@ and attempts at dashes, anti-airs, punishes and reversals. The fight recorder
 stores controller inputs, direct command overrides and CPU ownership for playback. The
 `neutral` CTest exercises the decisions without a game installation.
 
+## Player combo assist
+
+Enable **OPTIONS → NATIVE → PLAYER COMBO** to let the community combo
+planner follow up your hits. The setting defaults to off and is saved as
+`player_combos=1` in `options.ini`. For a single session from the repository
+root with the [combo files](#the-cpus-combos) in `agents/cpu/`, run
+
+```powershell
+.\tools\run.ps1 --data "D:\EFZ" --save "$PWD" --player-combos on
+```
+
+The game looks for the character's file in the save folder's `agents/cpu/`
+first and then in the game data folder's. If it can't load a file, it shows
+a message and leaves you in control. Use `--player-combos off` to override a
+saved setting for one run.
+
+* Use VS CPU, ARCADE, PRACTICE or VS HUMAN. To test an agent, pick it with
+  F5 or F6 in VS HUMAN and play the other side. The switch applies to every
+  local human side. CPU COMBO and CPU RULES are independent.
+* **COMBO ASSIST** shows which side has the feature. Land a hit and let
+  the assist take over. **AUTO COMBO** appears while it sends inputs. It
+  starts on the first frame after contact, using the level 4 planner's
+  queued inputs while the library search runs. Blocking won't activate it.
+* Hold or release the starter as usual. A fresh direction or attack button
+  immediately passes your controls through and cancels the queued inputs.
+  The assist stays off for the rest of that hit reaction and can take over
+  again on the next opening. The opponent recovering, going down or hitting
+  you also returns control.
+* Netplay and replay playback never activate the assist. Fight records
+  contain the inputs that actually played, so replaying needs no combo file.
+
 ## The CPU's combos
 
 The game's own CPU (`CpuInput`) guards, recoil-guards and wakes up well at level 4, but its

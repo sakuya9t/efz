@@ -228,7 +228,7 @@ bool g_fast = false;
 const double kPatienceLocal = 40, kPatienceNet = 8, kPatienceAgain = 8;
 // Give the CPU spare frame time to plan before the route starts.
 using agent::kCpuLead;
-const int kArcade = 0, kArcadeScore = 2, kVsCpu = 3; // CGame::m_gameMode
+const int kArcade = 0, kPractice = 1, kArcadeScore = 2, kVsCpu = 3; // CGame::m_gameMode
 
 const unsigned char kRight = 0x01, kLeft = 0x02, kDown = 0x04, kUp = 0x08, kA = 0x10, kC = 0x40;
 const int kDikF5 = 0x3f, kDikF6 = 0x40, kDikLShift = 0x2a, kDikRShift = 0x36;
@@ -263,6 +263,7 @@ struct Side {
     // The game's CPU with combos: the side is the CPU's but for its combos.
     std::unique_ptr<agent::Neutral> neutral;
     bool cpu = false;
+    std::unique_ptr<agent::ComboAssist> assist; // offline human, never changes m_cpu
     agent::JamSetup jamSetup = agent::JamSetup::None;
     bool handed = false;    // the combo player or stock CPU owns this hit reaction
     bool cpuPlayed = false; // the CPU played the frame just run
@@ -791,6 +792,8 @@ struct CpuFile {
 
 std::vector<CpuFile> g_cpuFiles;
 // Offline defaults. Explicit options.ini values and per-run flags take precedence.
+bool g_playerCombos = false;
+int g_playerForced = -1;
 bool g_cpuCombos = true;
 int g_cpuForced = -1;       // --cpu-combos: on (1) or off (0) for the run, whatever the setting
 bool g_cpuRules = true;
@@ -880,17 +883,18 @@ bool CpuLoad(CpuFile& e)
 }
 
 // A fight begins (before its first tick: the players match setup made, which the fight
-// scene takes as it enters): its CPU sides, with their characters' files.
+// scene takes as it enters): CPU rules and combo files for CPU or human sides.
 void CpuSetUp(CPlayer* const players[2], CGame* game)
 {
     for (Side& s : g_cpu)
         s = Side();
-    bool rules = g_rulesForced >= 0 ? g_rulesForced != 0 : g_cpuRules;
-    if ((!CpuCombosWanted() && !rules) || g_netplay.active || RecordTasksRunning())
+    if (g_netplay.active || RecordTasksRunning() || game->m_replayMode == 1)
         return;
     int mode = game->m_gameMode;
-    if (mode != kArcade && mode != kArcadeScore && mode != kVsCpu)
-        return;
+    bool cpuMode = mode == kArcade || mode == kArcadeScore || mode == kVsCpu;
+    bool rules = cpuMode && (g_rulesForced >= 0 ? g_rulesForced != 0 : g_cpuRules);
+    bool assist = (g_playerForced >= 0 ? g_playerForced != 0 : g_playerCombos) &&
+                  (cpuMode || mode == kVsHuman || mode == kPractice);
     if (rules) {
         for (int side = 0; side < 2; ++side) {
             CPlayer* p = players[side];
@@ -904,23 +908,30 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
                     CharacterLabel(p->m_charId).c_str(), level);
         }
     }
-    if (!CpuCombosWanted())
+    bool cpuCombos = cpuMode && CpuCombosWanted();
+    if (!cpuCombos && !assist)
         return;
     ScanCpu();
     for (int side = 0; side < 2; side++) {
         CPlayer* p = players[side];
-        if (!p || !p->m_cpu)
+        if (!p)
+            continue;
+        bool human = !p->m_cpu;
+        if (human && mode == kVsHuman && g_sides[side].player)
+            continue;
+        if (human ? !assist : !cpuCombos)
             continue;
         const char* who = side ? "P2" : "P1";
         CpuFile* e = CpuFileFor(p->m_charId);
-        if (!e) {
-            LogInfo("agent", "%s, the CPU (%s): no file of its character in the agents folders' "
-                             "cpu folder, its combos its own",
-                    who, CharacterLabel(p->m_charId).c_str());
+        if (!e || !CpuLoad(*e)) {
+            if (human)
+                Note(std::string(who) + " PLAYER COMBO unavailable: check agents/cpu for " +
+                     CharacterLabel(p->m_charId));
+            else
+                LogInfo("agent", "%s, the CPU (%s): no usable combo file, its combos its own",
+                        who, CharacterLabel(p->m_charId).c_str());
             continue;
         }
-        if (!CpuLoad(*e))
-            continue;
         Side& s = g_cpu[side];
         s.path = e->path;
         s.file = e->file;
@@ -928,10 +939,10 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         s.policy = e->policy;
         s.player.reset(new agent::Player(s.policy.get(), Seed()));
         s.planner.reset(new agent::Planner(s.policy.get(), &g_world, Seed()));
-        s.level = std::max(1, std::min(4, (int)lround(p->m_cpuSkill)));
+        s.level = human ? 4 : std::clamp((int)lround(p->m_cpuSkill), 1, 4);
         s.share = s.level / 4.0f;
-        s.planner->SetExNanaseRules(s.neutral && s.level == 4 && p->m_charId == 12);
-        s.planner->SetNagamoriRules(s.neutral && s.level == 4 && p->m_charId == 6);
+        s.planner->SetExNanaseRules((human || s.neutral) && s.level == 4 && p->m_charId == 12);
+        s.planner->SetNagamoriRules((human || s.neutral) && s.level == 4 && p->m_charId == 6);
         s.player->SetCpuPlanner(s.planner.get(), side, s.level, !g_fast);
         if (!s.player->Planning()) {
             LogWarn("agent", "%s: can't plan combos (it must decide every frame, see the game "
@@ -939,6 +950,11 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
             auto neutral = std::move(s.neutral);
             s = Side();
             s.neutral = std::move(neutral);
+            continue;
+        }
+        if (human) {
+            s.assist = std::make_unique<agent::ComboAssist>();
+            LogInfo("agent", "%s PLAYER COMBO enabled with %s", who, s.file.c_str());
             continue;
         }
         s.cpu = true;
@@ -959,6 +975,12 @@ void LogCpu(int side)
                          "attempts, %d recoil guards, %d reversal attempts",
                 side + 1, n.frames, n.dashes, n.antiAir, n.punishes, n.recoil, n.reversals);
     }
+    if (s.assist) {
+        LogInfo("agent", "P%d PLAYER COMBO took over %d time(s), interrupted %d time(s)",
+                side + 1, s.assist->starts, s.assist->interrupts);
+        LogRoutes(side ? "P2 PLAYER COMBO" : "P1 PLAYER COMBO", s);
+        return;
+    }
     if (!s.cpu)
         return;
     std::string who = std::string(side ? "P2" : "P1") + ", the CPU,";
@@ -966,6 +988,24 @@ void LogCpu(int side)
                      "damaging)",
             who.c_str(), s.handoffs, s.level, (int)lround(s.share * 100));
     LogRoutes(who.c_str(), s);
+}
+
+// Observe the actual human input during neutral. Only a confirmed hit can
+// hand the pad to the combo file, and AgentInput can still veto this frame.
+void AssistFrame(int side, CScene3* fight, CGame* game)
+{
+    Side& s = g_cpu[side];
+    CPlayer* p = fight->m_players[side];
+    CPlayer* q = fight->m_players[1 - side];
+    if (!p || !q || fight->m_paused)
+        return;
+    s.player->Played(ToScreen(agent::ControlsRead(p), p->facing));
+    float view[agent::kObsDim];
+    agent::WriteView(view, fight, game, side, 0, 0);
+    bool live = !game->m_intro && !game->m_roundOver && !fight->m_leave;
+    bool hit = live && agent::ComboWindow(p, q, 0);
+    s.input = ToScreen(s.assist->Step(*s.player, view, hit), p->facing);
+    s.playing = live;
 }
 
 // A frame of a fight: whose the CPU side is, and the file's input for it.
@@ -1042,6 +1082,7 @@ void InitAgents(const AgentOptions& options)
 {
     g_on = true;
     g_fast = options.fast;
+    g_playerForced = options.playerCombos;
     g_cpuForced = options.cpuCombos;
     g_rulesForced = options.cpuRules;
     g_rulesSeed = options.seed;
@@ -1130,7 +1171,9 @@ void AgentsFrame()
             g_cpuDecided = true;
         }
         for (int side = 0; side < 2 && fight->m_enter == 0 && fight->m_players[side]; side++) {
-            if (g_cpu[side].cpu || g_cpu[side].neutral)
+            if (g_cpu[side].assist)
+                AssistFrame(side, fight, o.game);
+            else if (g_cpu[side].cpu || g_cpu[side].neutral)
                 CpuFrame(side, fight, o.game);
         }
     }
@@ -1141,8 +1184,9 @@ void AgentInput(int player, unsigned char* input)
 {
     if (!g_on || player < 0 || player > 1)
         return;
-    if (g_cpu[player].playing) { // CPU rules or its combo file
-        *input = g_cpu[player].input;
+    Side& s = g_cpu[player];
+    if (s.playing && !s.assist) { // CPU rules or its combo file
+        *input = s.input;
         return;
     }
     if (g_sides[player].playing) {
@@ -1154,6 +1198,8 @@ void AgentInput(int player, unsigned char* input)
     if (player == 1 && g_sides[0].player && o.game->m_gameMode == kVsHuman &&
         (*o.scene == 1 || *o.scene == 3))
         *input |= LocalControls();
+    if (s.assist && s.playing && !ViewingRecord())
+        *input = s.assist->Input(*s.player, *input, s.input);
 }
 
 uint8_t CpuCommand(int player)
@@ -1252,6 +1298,16 @@ void DrawAgents(SDL_Renderer* r)
             Text(r, 320 - Width(hint, 1) / 2, 468, hint, 1, kGrey);
         }
     }
+    if (scene == 3 && !g_netplay.active) {
+        for (int i = 0; i < 2; ++i) {
+            if (!g_cpu[i].assist)
+                continue;
+            bool active = g_cpu[i].assist->Active();
+            std::string label = std::string(i ? "P2 " : "P1 ") +
+                                (active ? "AUTO COMBO" : "COMBO ASSIST");
+            Text(r, i ? 634 - Width(label, 1) : 6, 3, label, 1, active ? kTeal : kGrey);
+        }
+    }
     if (!g_note.empty() && SDL_GetTicks() < g_noteUntil)
         Text(r, 320 - Width(g_note, 1) / 2, 24, g_note, 1, kYellow);
 }
@@ -1266,6 +1322,23 @@ void SetCpuRules(bool on)
 bool CpuRules()
 {
     return g_cpuRules;
+}
+
+void SetPlayerCombos(bool on)
+{
+    g_playerCombos = on;
+}
+
+bool PlayerCombos()
+{
+    return g_playerCombos;
+}
+
+const char* PlayerComboFile(int side)
+{
+    if (side < 0 || side > 1 || !g_cpu[side].assist || ViewingRecord() || g_netplay.active)
+        return nullptr;
+    return g_cpu[side].file.c_str();
 }
 
 void SetCpuCombos(bool on)

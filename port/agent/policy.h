@@ -608,6 +608,9 @@ public:
     const Counts& Seen() const { return counts_; }
 
 private:
+    friend class ComboAssist;
+    void StopCombo();
+    void Observe(const float* view);
     void PushInput(uint8_t controls);
     int Sample(const float* in, bool deterministic);
     void Begin(const float* view, bool deterministic);
@@ -789,6 +792,20 @@ public:
     // account's mean of a way out (0 a recovery, 1 a fall stopped), in HP.
     double RecoverStop() const;
     double RecoverWorth(int arm) const;
+};
+
+// For a local human. Step plans before the fight advances, then Input
+// arbitrates against the actual pad on the very frame the game reads it.
+class ComboAssist {
+public:
+    uint8_t Step(Player& player, const float* view, bool hitReaction);
+    uint8_t Input(Player& player, uint8_t manual, uint8_t combo);
+    bool Active() const { return active_; }
+    int starts = 0, interrupts = 0;
+
+private:
+    uint8_t previous_ = 0;
+    bool active_ = false, cancelled_ = false;
 };
 
 } // namespace agent

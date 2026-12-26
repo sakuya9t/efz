@@ -693,6 +693,64 @@ void TestCpuRoutes()
     CHECK(player.Stats().late == 1);
 }
 
+void TestPlayerCombo()
+{
+    using namespace efz::agent;
+    Tiny t;
+    t.format = 2;
+    t.delay = 3;
+    t.replan = true;
+    t.table = {0x01, 0x10, 0x20};
+    t.bias = {-100, 100, -100}; // A while the planner tries a B route
+    t.routes = {std::vector<uint8_t>(130, 2)};
+    auto file = TinyFile(t);
+    std::string error;
+    Policy p;
+    CHECK(p.Parse(file.data(), file.size(), &error));
+    p.routes.confirm = 2;
+    FakeWorld w;
+    Planner plan(&p, &w, 3);
+    Player player(&p, 7);
+    player.SetCpuPlanner(&plan, 0, 4, true);
+    ComboAssist assist;
+    auto frame = [&](uint8_t manual, bool reaction, bool trade = false) {
+        float view[kObsDim];
+        player.Played(w.Read(0));
+        w.View(0, view);
+        view[20] = trade;
+        auto action = assist.Step(player, view, reaction);
+        uint8_t pad[2] = {assist.Input(player, manual, action), 0};
+        w.Step(pad);
+        return pad[0];
+    };
+    // Human 2A. The held starter and its release both allow follow-ups.
+    CHECK(frame(0x14, false) == 0x14 && !plan.Busy());
+    CHECK(frame(0x14, true) == 0x10 && assist.Active() && plan.Busy());
+    CHECK(plan.Work(Planner::Clock::time_point::max()));
+    CHECK(frame(0, true) == 0x10);
+    CHECK(frame(0, true) == 0x20 && player.Stats().routes == 1);
+
+    // A new direction wins even on a replan frame. Neither another hit
+    // nor releasing the direction can let the file take the side back.
+    CHECK(frame(0x02, true) == 0x02 && !assist.Active() && !plan.Busy());
+    CHECK(frame(0x10, true) == 0x10 && !plan.Busy());
+    CHECK(frame(0, true) == 0 && !assist.Active());
+    CHECK(assist.starts == 1 && assist.interrupts == 1);
+
+    // The next opening starts fresh. Pressing B on the very first
+    // assisted frame cancels before any of the queued A inputs leak out.
+    CHECK(frame(0x10, false) == 0x10);
+    CHECK(frame(0x30, true) == 0x30 && !plan.Busy());
+    CHECK(frame(0, true) == 0 && !assist.Active());
+    CHECK(assist.starts == 2 && assist.interrupts == 2);
+    CHECK(frame(0x10, false) == 0x10);
+    CHECK(frame(0, true, true) == 0 && !assist.Active()); // trade
+    CHECK(frame(0, true) == 0 && !plan.Busy());
+    CHECK(frame(0x10, false) == 0x10);
+    CHECK(frame(0, true) == 0x10 && assist.Active());
+    CHECK(frame(0x04, false) == 0x04 && !assist.Active() && !plan.Busy());
+}
+
 void TestJamRoutes()
 {
     using efz::agent::Planner;
@@ -1113,6 +1171,7 @@ int main()
     TestAgent();
     TestRoutes();
     TestCpuRoutes();
+    TestPlayerCombo();
     TestJamRoutes();
     TestNagamoriRoutes();
     TestReplan();

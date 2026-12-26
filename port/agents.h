@@ -32,6 +32,7 @@ struct AgentOptions {
     bool fast = false;
     // --cpu-combos on|off: the CPU's combos for this run, whatever OPTIONS says (-1: as it
     // says).
+    int playerCombos = -1; // --player-combos, local human sides only
     int cpuCombos = -1;
     int cpuRules = -1; // --cpu-rules, independent of the combo library
     uint32_t seed = 0;
@@ -60,6 +61,11 @@ bool AgentPlanning();
 // side, its name (with its version) and its file's name; null for a person's side.
 const char* AgentName(int side);
 const char* AgentFileName(int side);
+
+// Optional combo handoff for offline human players, independent of the CPU.
+void SetPlayerCombos(bool on);
+bool PlayerCombos();
+const char* PlayerComboFile(int side);
 
 // --- The game's CPU with combos (docs/agents.md, "The CPU's combos").
 

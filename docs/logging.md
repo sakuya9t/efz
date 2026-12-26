@@ -198,6 +198,10 @@ combos (`cpu_combos`) and the share of the most damaging combo its level aims at
 state, and `fkey_held`, at the first tick; `state`, the state file, and `state_hashes`,
 its blocks' hashes; and the names of the tick lines' fields.
 
+For local human players with [combo assist](agents.md#player-combo-assist)
+enabled, `player_combos` names the file available to that side. The player
+remains human. The tick inputs include any assisted frames.
+
 **A tick** (`"type":"tick"`), after the tick:
 
 | Key | |

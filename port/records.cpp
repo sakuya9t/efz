@@ -94,7 +94,7 @@ std::string Side(const RecordSummary& s, int side)
         return name + " (AI)";
     if (s.cpu[side])
         return name + (s.cpuCombos[side].empty() ? " (CPU)" : " (CPU+combos)");
-    return name;
+    return s.playerCombos[side].empty() ? name : name + " (assist)";
 }
 
 std::string Who(const RecordSummary& s, int side)
@@ -105,6 +105,8 @@ std::string Who(const RecordSummary& s, int side)
         return "a person or an agent (older records don't say)";
     if (s.cpu[side] && !s.cpuCombos[side].empty())
         return "the CPU, its combos from " + s.cpuCombos[side];
+    if (!s.playerCombos[side].empty())
+        return "a person with combo assist from " + s.playerCombos[side];
     return s.cpu[side] ? "the CPU" : "a person";
 }
 
