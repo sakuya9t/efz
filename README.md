@@ -154,15 +154,18 @@ python python/examples/export_agent.py --show FILE.efzagent
 python python/examples/unpack_agent.py FILE.efzagent  # back to a model, to train it further
 ```
 
-With **CPU COMBO** on in OPTIONS (its fourth page), the game's own CPU in ARCADE and VS CPU plays its combos
-from such files too, one for each character in `agents/cpu`. They are on the Hub
+In native ARCADE and VS CPU, **CPU RULES** handles movement, attacks and defence.
+**CPU COMBO** uses the character's combo routes in `agents/cpu` after a hit
+when available. Both default to on. Existing settings in **OPTIONS → NATIVE**
+take precedence. Turn both off for the original CPU.
+
+The combo files are on the Hub
 (`hf download sakuya9t/efz --include "cpu/*" --local-dir agents`, or `python runs/hub.py
 download cpu`); `python runs/human-ayu/league_combos.py cpu --out DIR` gathers them again
-from the league's trained opponents. The CPU keeps its own neutral and guard and hands its side to the file while
-its opponent is in a hit reaction. Its level sets the combos' damage: level 4 the most
-damaging the planner finds at the hit, level 1 a quarter of that.
+from the league's trained opponents. Characters without a file keep the game's
+own combos. The CPU level controls how the planner selects a route.
 
-The original game gets the same as an [EfzModManager](https://github.com/fishshapedfish/EfzModManager)
+The original game can use the combo files through an [EfzModManager](https://github.com/fishshapedfish/EfzModManager)
 mod: [mods/CpuCombo](mods/CpuCombo/README.md), a DLL for `efz.exe` 4.02 (with EfzRevival
 1.02h or without) that reads the same files.
 

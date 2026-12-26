@@ -509,9 +509,11 @@ the opponent's inputs, or a rollback, change the frames it was made for.
 Use the [CPU version matrix](cpu-matrix.md) to compare the original CPU,
 current rules and saved revisions in seeded headless matches.
 
-Turn on **OPTIONS → NATIVE → CPU RULES** to play against the rules CPU in
-VS CPU or ARCADE. The switch defaults to off and saves as `cpu_rules=1` in
-`options.ini`. For one run with the existing combo library enabled, use
+The native game's VS CPU and ARCADE modes default to **CPU RULES** and
+**CPU COMBO** on. Each switch respects its saved value in `options.ini`
+(`cpu_rules` and `cpu_combos`). Change them in **OPTIONS → NATIVE**.
+Turn both off for the original CPU. To enable both for one run regardless
+of the saved choices, use
 
 ```sh
 efz --cpu-rules on --cpu-combos on

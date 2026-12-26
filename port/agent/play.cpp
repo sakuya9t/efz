@@ -794,9 +794,10 @@ struct CpuFile {
 };
 
 std::vector<CpuFile> g_cpuFiles;
-bool g_cpuCombos = false;   // the setting
+// Offline defaults. Explicit options.ini values and per-run flags take precedence.
+bool g_cpuCombos = true;
 int g_cpuForced = -1;       // --cpu-combos: on (1) or off (0) for the run, whatever the setting
-bool g_cpuRules = false;
+bool g_cpuRules = true;
 int g_rulesForced = -1;
 uint32_t g_rulesSeed = 0;
 Side g_cpu[2];

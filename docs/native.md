@@ -93,9 +93,9 @@ netplay). Up and down choose, left, right or A change, B (or BACK, or Esc) leave
 | | PRACTICE TOOLS, REPLAY TOOLS, INPUT DISPLAY: each of those ([revival-features.md](revival-features.md)) | `options.ini` |
 | | MUSIC (`MuteBGM`) | `EfzRevival.ini` |
 | 3 NETPLAY | HOLE PUNCHING (`HolePunchingServer`: off writes `None`, on the server it had, else Revival's), MAX ROLLBACK, PRACTICE KEYS ONLINE (`AllowPracticeKeys`), WINS ONLINE (`DisplayScore`), SAVE EVERY REPLAY (`SaveAllReplays`), BATTLE LOG (`SaveBattleLog`) | `EfzRevival.ini` |
-| 4 NATIVE | CPU COMBO: the CPU's combos ([agents.md](agents.md)) | `options.ini` |
+| 4 NATIVE | CPU COMBO uses the [character's combo file](agents.md#the-cpus-combos) when available. Defaults to on. | `options.ini` |
 | | RECORD CPU FIGHTS: the fight records of ARCADE, VS CPU, PRACTICE, the demo and the replays played; off, only VS HUMAN's fights are recorded ([logging.md](logging.md)) | `options.ini` |
-| | CPU RULES enables [rule-based neutral](agents.md#rule-based-neutral) in ARCADE and VS CPU | `options.ini` |
+| | CPU RULES enables [rule-based neutral](agents.md#rule-based-neutral) in ARCADE and VS CPU. Defaults to on. | `options.ini` |
 | | LANGUAGE, RESOLUTION, HD MODE: to come (shown, not changed) | |
 
 `EfzRevival.ini` is changed a line at a time (`port/revival/config.cpp`'s
