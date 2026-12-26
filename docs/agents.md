@@ -677,15 +677,23 @@ combo planner has its own randomness and time budget.
   landing 5A, near 5B, far 5B and 6C against an opponent attempting
   air recovery. Landing 5A must connect for the route to score. The
   planner can switch to a stronger continuation on subsequent hits.
-- Against sleeping Nayuki, level 4 ExNanase uses 2A in place of 5B
-  or 2B on the first free frame after a normal ground block when both
-  are grounded within 65 pixels. For this response and the one against
-  Shiori, she cancels a confirmed 2A eight frames later. Crouching
-  hitstun and pushback can leave close 5B out of reach, so she uses
-  2B inside 50 pixels against crouching hitstun and 5B otherwise.
+- On the first free frame after a normal ground block, level 4
+  ExNanase replaces 5B or 2B with 2A against any grounded opponent
+  within 65 pixels. She keeps the medium if it can connect before
+  the opponent recovers. She checks close 5B against the projected
+  hurtbox even in a standing recovery pose, such as Nagamori's blocked
+  level 2 super. Against Mai and Shiori she also favors 2A in close
+  neutral exchanges, including after a sequence of recoil guards.
+  She cancels a confirmed 2A from these responses eight
+  frames later. Against crouching hitstun she uses 2B inside 50 pixels
+  to avoid whiffing close 5B. Otherwise she follows up with 5B.
   The combo player takes over when the medium starts.
-  Outside the Shiori and sleeping Nayuki responses, 2A starters and
-  recoil guard replies keep their usual behavior.
+  Other 2A starters and recoil guard replies keep their usual behavior.
+- Against Mai, level 4 ExNanase walks forward when an uncovered far
+  5B would rely on Mai continuing to walk into its 82-pixel reach.
+  After Mai's 6C hits, ExNanase can recover just before the familiar
+  attacks. On the ground she holds down-back through frame 30 of
+  Mai's 623A/B/C until the attack comes into the guard forecast.
 - Against sleeping Nayuki with four or more jam levels, level 4
   ExNanase takes a KO first. Otherwise, removing a level is worth
   600 extra points when comparing simulated damage. Four levels
@@ -746,6 +754,27 @@ combo planner has its own randomness and time budget.
   once throw protection expires or jump-cancel into low-altitude
   j.623A. She can also time j.623A for wake-up and save the familiar
   to cover her landing on block. Hits still go to the combo player.
+- Level 4 Nagamori prefers corner carry when a combo starts midscreen.
+  She simulates air recovery and takes a KO first, then a route that
+  leaves the opponent within 60 pixels of the wall behind them without
+  an air recovery. Damage breaks ties. She keeps this goal when replanning
+  the same combo. A starter already in the corner uses normal scoring.
+  She sets a persistent note with 214214A near the wall
+  during knockdown or after a blocked 2C. She checks the note's height
+  and distance before triggering it with 2C. The note takes 40 frames
+  to recharge. She can place up to six consecutive 214A notes.
+  Each placement takes 24 frames while successive explosions can be
+  just 17 frames apart. If the short note would appear too late, she
+  checks whether the next explosion will retrigger the persistent
+  note in time to keep the chain going. She can use 662A to close
+  the gap under the last explosions and start another string.
+  With IC available she times the 6B overhead against the remaining
+  blockstun and the next explosion. She uses IC to continue pressure
+  on block, walking in and repeating 2A when she needs to wait for
+  the note to descend. On a crouching hit she links 236A after IC, leaving the
+  follow-up to the combo player if a blast already launched the target.
+  Without a persistent note she can cancel a blocked 2C into a moving
+  214B and follow with 236A if the opponent stays in range.
 - Sleeping Nayuki (`nayuki`, also `nayuki2`) eats jam with 5D when
   she has fewer than nine levels and can finish safely. She gains a level
   on frame 28 and needs 46 frames to regain control. The CPU counts

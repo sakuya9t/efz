@@ -773,6 +773,53 @@ void ExNanaseApproach()
     CHECK(interrupt(CMishio::k5A, 105, 5, 3) != (Down | A));
 }
 
+void AgainstMai()
+{
+    // Both fighters are back in neutral after the last RG. Even
+    // without a recent block, 2A beats Mai's 5F close B to contact.
+    auto close = Ground(41);
+    close.self = close.foe = kCrouch;
+    Neutral cpu(12, 2, 4, 1);
+    CHECK(cpu.Step(close) == (Down | A));
+    close.self = CEXNanase::k2A;
+    close.foe = kHitStandLowLight;
+    close.connected = true;
+    close.comboHits = 1;
+    for (int t = 0; t <= kCpuLead; ++t)
+        CHECK(cpu.Step(close) == (t == kCpuLead ? B : 0));
+
+    int inRange = 0, covered = 0;
+    for (int seed = 1; seed <= 32; ++seed) {
+        auto poke = [seed](int distance, bool cover) {
+            Neutral player(12, 2, 4, seed);
+            auto e = Ground(distance);
+            e.foe = kWalkForward;
+            e.closing = 3;
+            e.cover = cover;
+            return player.Step(e);
+        };
+        CHECK(poke(94, false) != B);
+        inRange += poke(82, false) == B;
+        covered += poke(94, true) == B;
+    }
+    CHECK(inRange && covered);
+
+    // A 6C hit can leave EX Nanase free to dash just before the
+    // familiar gains its first attack box. Wait through that gap.
+    for (int action : {CMai::k623A, CMai::k623B, CMai::k623C}) {
+        Neutral wait(12, 2, 4, 1);
+        auto e = Ground(144);
+        e.foe = action;
+        e.self = kHitCrouchHeavy;
+        for (int t = 0; t < 23; ++t)
+            wait.Step(e);
+        e.self = kCrouch;
+        for (int t = 23; t <= 30; ++t)
+            CHECK(wait.Step(e) == (Back | Down));
+        CHECK(!wait.stats.dashes);
+    }
+}
+
 void AgainstAyu()
 {
     // No uncovered 2B or far 5B race. Allow a real whiff punish.
@@ -1114,6 +1161,184 @@ void ExNanaseJumpIn()
     CHECK(threatened.Step(e) == (Back | Down));
 }
 
+void NagamoriPressure()
+{
+    using N = CNagamori;
+    Neutral cpu(6, 12, 4, 11);
+    auto e = Ground(30);
+    e.room = 569;
+    e.foe = kKnockdown;
+    e.wakeIn = 60;
+    e.power = 1000;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == N::kCmd214214A);
+    e.noteGap = 0;
+    e.foe = kLyingDown;
+    e.wakeIn = 35;
+    e.power = 51;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214A);
+    e.power = 50;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    e.foe = kWakeUp;
+    e.wakeIn = 7;
+    e.lowNote = true;
+    CHECK(cpu.Step(e) == (Down | C));
+    e.noteCooldown = 15;
+    CHECK(cpu.Step(e) != (Down | C));
+    e.shortNote = true;
+    CHECK(cpu.Step(e) == (Down | C));
+    e.shotOut = true;
+    CHECK(cpu.Step(e) != (Down | C));
+
+    // A blocked 2C can place the short note before the first blast.
+    e.shotOut = false;
+    e.shortNote = false;
+    e.power = 250;
+    e.wakeIn = 0;
+    e.foe = kGuardCrouchHeavy;
+    e.self = N::k2C;
+    e.blockLeft = 21;
+    e.explosionIn = 13;
+    e.nagamoriBlocked = true;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214A);
+    e.nagamoriBlocked = false;
+    e.self = N::k214A;
+    cpu.Step(e);
+    e.self = kStand;
+    e.distance = 70;
+    e.room = 529;
+    e.blockLeft = 11;
+    e.explosionIn = 6;
+    CHECK(cpu.Step(e) != (F | B));
+    e.rf = true;
+    e.blockLeft = 3;
+    CHECK(cpu.Step(e) != (F | B));
+    e.blockLeft = 11;
+    CHECK(cpu.Step(e) == (F | B));
+    e.self = N::k6B;
+    e.foe = kGuardStandMedium;
+    e.nagamoriBlocked = true;
+    e.frozen = true;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+
+    // On hit, cover the first post-IC frame. An intervening explosion
+    // hands an airborne victim straight to the combo controller.
+    e.nagamoriBlocked = false;
+    e.foe = kHitCrouchMedium;
+    e.comboHits = 1;
+    e.connected = true;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd22C);
+    e.rf = e.connected = false;
+    e.self = kInstantCharge;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd236A);
+    e.frozen = false;
+    e.self = kStand;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd236A);
+    e.self = N::k236A;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+    e.self = kInstantCharge;
+    e.comboHits = 2;
+    e.foe = kHitAirLaunch;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+
+    // Two 24F placements advance the 17F fuse from 14 to 7 to 0.
+    // Place across the zero only if the long note can relay the blast.
+    cpu.Reset();
+    e = Ground(99);
+    e.room = 500;
+    e.foe = kGuardCrouchHeavy;
+    e.noteGap = 50;
+    e.power = 350;
+    e.blockLeft = 12;
+    e.explosionIn = 7;
+    e.noteCooldown = 13;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214A);
+    e.self = N::k214A;
+    cpu.Step(e);
+    e.self = kStand;
+    e.blockLeft = 5;
+    e.explosionIn = 0;
+    e.noteCooldown = 4;
+    cpu.Step(e);
+    CHECK(cpu.Command() != kCmd214A);
+    e.noteCooldown = 0;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214A);
+    for (int i = 2; i <= 6; ++i) {
+        e.self = N::k214A;
+        cpu.Step(e);
+        e.self = kStand;
+        e.blockLeft = 16;
+        e.explosionIn = 10;
+        if (i < 6)
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214A);
+    }
+    CHECK(cpu.Step(e) == F && cpu.Command() == kCmdNone);
+    CHECK(cpu.Step(e) == 0);
+    CHECK(cpu.Step(e) == F);
+    e.self = kDashForward;
+    e.distance = 92;
+    CHECK(cpu.Step(e) == (Down | A));
+
+    // The last relay can also cover a walk into 6B range. After IC
+    // stay close and delay 2C with another low while the note is high.
+    cpu.Reset();
+    e = Ground(89);
+    e.room = 510;
+    e.foe = kGuardCrouchHeavy;
+    e.noteGap = 35;
+    e.rf = true;
+    e.blockLeft = 12;
+    e.explosionIn = 6;
+    CHECK(cpu.Step(e) == F);
+    e.distance = 80;
+    e.room = 519;
+    e.explosionIn = 3;
+    CHECK(cpu.Step(e) == (F | B));
+    e.distance = 39;
+    e.room = 560;
+    e.explosionIn = 999;
+    e.rf = false;
+    e.noteCooldown = 14;
+    CHECK(cpu.Step(e) == F);
+    e.distance = 24;
+    e.room = 575;
+    e.blockLeft = 7;
+    CHECK(cpu.Step(e) == (Down | A));
+    e.self = N::k2A;
+    e.nagamoriBlocked = true;
+    e.noteCooldown = 0;
+    CHECK(cpu.Step(e) == (Down | A));
+    e.lowNote = true;
+    e.distance = 39;
+    e.room = 560;
+    CHECK(cpu.Step(e) == (Down | C));
+
+    cpu.Reset();
+    e = Ground(53);
+    e.foe = kGuardCrouchHeavy;
+    e.nagamoriBlocked = true;
+    e.blockLeft = 19;
+    e.power = 300;
+    e.self = N::k2B;
+    CHECK(cpu.Step(e) == (Down | C));
+    e.self = N::k2C;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd214B);
+    e.self = N::k214B;
+    e.nagamoriBlocked = false;
+    cpu.Step(e);
+    e = Ground(108);
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmd236A);
+    for (int level = 1; level <= 3; ++level) {
+        Neutral lower(6, 12, level, 1);
+        e = Ground(30);
+        e.room = 569;
+        e.foe = kLyingDown;
+        e.wakeIn = 48;
+        e.power = 2000;
+        lower.Step(e);
+        CHECK(lower.Command() != N::kCmd214214A);
+    }
+}
+
 void MaiPressure()
 {
     Neutral mai(2, 12, 4, 1);
@@ -1448,7 +1673,7 @@ void ExNanaseBlockReply()
     hit.foe = kHitCrouchLight;
     hit.comboHits = 1;
     hit.connected = true;
-    for (int other : {10, 22}) {
+    for (int other : {2, 6, 10, 17, 22}) {
         Neutral cpu(12, other, 4, 1);
         for (int distance : {49, 50}) {
             for (int pose : {kHitStandLowLight, kHitCrouchLight}) {
@@ -1488,8 +1713,50 @@ void ExNanaseBlockReply()
         cpu.Reset();
         CHECK(cpu.Step(hit) == 0 && cpu.Command() == 0);
     }
-    Neutral awake(12, 17, 4, 1);
-    CHECK(reply(awake, 60) & B);
+    // After Nagamori's 662A a short walk leaves EX Nanase 40-44 px
+    // away on the first free frame. Neither medium beats the next jab.
+    for (int other = 0; other < kCharacters; ++other) {
+        for (int seed = 1; seed <= 16; ++seed) {
+            Neutral cpu(12, other, 4, seed);
+            CHECK(reply(cpu, 44) == (Down | A));
+        }
+    }
+    for (int guard = kGuardStandLight; guard <= kGuardCrouchHeavy; ++guard) {
+        Neutral cpu(12, 6, 4, 1);
+        auto e = Ground(44);
+        e.self = guard;
+        e.foe = CNagamori::kDash2A;
+        cpu.Step(e);
+        e.self = kCrouch;
+        e.foe = kWalkForward;
+        e.closing = 3;
+        CHECK(cpu.Step(e) == (Down | A));
+        // A new neutral decision can use B again.
+        CHECK(cpu.Step(e) & B);
+    }
+    for (int recovery : {2, 6}) {
+        Neutral cpu(12, 6, 4, 1);
+        auto e = Ground(44);
+        e.self = kGuardStandHeavy;
+        e.foe = CNagamori::k5C;
+        cpu.Step(e);
+        e.self = kStand;
+        e.recovery = recovery;
+        CHECK(cpu.Step(e) == (recovery == 6 ? B : Down | A));
+    }
+    // Nagamori's blocked level 2 super leaves 52F, but she ducks
+    // under close B. Confirm the low jab even on a long recovery.
+    Neutral low(12, 6, 4, 1);
+    auto super = Ground(29);
+    super.self = kGuardCrouchLight;
+    super.foe = CNagamori::k236236Lv2;
+    low.Step(super);
+    super.self = kCrouch;
+    super.recovery = 52;
+    super.closeBMiss = true;
+    CHECK(low.Step(super) == (Down | A));
+    for (int t = 0; t <= kCpuLead; ++t)
+        CHECK(low.Step(hit) == (t == kCpuLead ? B : 0));
     Neutral lower(12, 10, 3, 1);
     CHECK(reply(lower, 60) & B);
 }
@@ -2201,12 +2468,14 @@ int main()
     ExNanaseCloseB();
     ExNanaseSpacing();
     ExNanaseApproach();
+    AgainstMai();
     AgainstAyu();
     ExNanaseAirButtons();
     AgainstSayuri();
     ExNanaseJumpIn();
     ExNanaseWakeBait();
     MaiPressure();
+    NagamoriPressure();
     SayuriPressure();
     ExNanaseBlockReply();
     AgainstShiori();

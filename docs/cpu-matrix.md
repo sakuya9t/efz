@@ -258,6 +258,27 @@ the opening j.A. Enabling the route left all 96 Ayu match results
 above unchanged. The replay test measures conversion after contact.
 It leaves the frequency of air-to-air openings unmeasured.
 
+### EX Nanase against Mai
+
+Both sides used level 4 rules and community combos, with one round per
+seed in each seat. Mai's familiar pressure stayed fixed. The baseline
+already used 2A on leaving ordinary blockstun. The close-range change
+also favors 2A in neutral within 65 pixels, including after both
+fighters have recovered from RG. The full change adds the far 5B
+range check and waits for the familiar during Mai's 623.
+
+| EX Nanase wins | Seeds 1–48 | Seeds 49–96 | Fresh seeds 97–144 |
+|---|---:|---:|---:|
+| Baseline | 47/96 | 49/96 | 46/96 |
+| Close-range change alone | 84/96 | — | — |
+| Full change | 89/96 | 93/96 | 95/96 |
+
+Across seeds 1–96, counting combo starters and excluding simultaneous
+hits, Mai caught a standing or crouching B with close 5B 333 times
+before the change and 10 times after. Mai's 2B caught far 5B 131 times
+before and 10 times after. The familiar's 623 opened 68 combos before
+and four after. These results measure play against this CPU version.
+
 ## Test a trained agent
 
 ```sh

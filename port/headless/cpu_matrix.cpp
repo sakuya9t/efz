@@ -77,6 +77,7 @@ struct Driver {
                   rules->exchangeSize == offsetof(agent::Exchange, recoilCounter) ||
                   rules->exchangeSize == offsetof(agent::Exchange, closeBMiss) ||
                   rules->exchangeSize == offsetof(agent::Exchange, familiarGap) ||
+                  rules->exchangeSize == offsetof(agent::Exchange, noteGap) ||
                   rules->exchangeSize == sizeof(agent::Exchange);
             if (!compatible)
                 throw std::runtime_error("incompatible CPU version (Exchange layout)");
@@ -87,6 +88,7 @@ struct Driver {
             planner->SetShare(e.level / 4.0f);
             planner->SetOwnLast(true);
             planner->SetExNanaseRules(rules && e.level == 4 && e.character == 12);
+            planner->SetNagamoriRules(rules && e.level == 4 && e.character == 6);
             player = std::make_unique<agent::Player>(policy, seed);
             player->SetPlanner(planner.get(), side, -1, -1);
             if (!player->Planning())

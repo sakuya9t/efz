@@ -121,6 +121,7 @@ public:
     // network's frames on the copies, half a plan's time, come after them.
     void SetOwnLast(bool on) { ownLast_ = on; }
     void SetExNanaseRules(bool on) { exNanaseRules_ = on; }
+    void SetNagamoriRules(bool on) { nagamoriRules_ = on; }
     // Works on the plan until `deadline`, or until it is done; true once done.
     bool Work(Clock::time_point deadline);
     bool Busy() const { return phase_ == kPrelude || phase_ == kOptions; }
@@ -178,6 +179,7 @@ private:
         int over = -1;                  // the frame its combo ended on (routes.ending)
         bool down = false, recovered = false; // how it left the victim: lying; recovered in the air
         bool droppedJam = false;
+        bool cornered = false;
         Snapshot state;             // where it was left, when the work stopped in it
         std::vector<float> delayed; // its own play: the views it has seen, newest first
         std::vector<float> history; // its own play: its input history
@@ -213,6 +215,7 @@ private:
     float share_ = 1;
     bool ownLast_ = false;
     bool exNanaseRules_ = false;
+    bool nagamoriRules_ = false, carryToCorner_ = false;
     int highJam_ = 0; // opponent level at the start of this plan, zero outside the matchup
     bool again_ = false;
     bool comboSet_ = false;  // a target set by this combo's first plan:

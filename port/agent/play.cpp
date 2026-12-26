@@ -936,6 +936,7 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         s.planner->SetShare(s.share);
         s.planner->SetOwnLast(true);
         s.planner->SetExNanaseRules(s.neutral && s.level == 4 && p->m_charId == 12);
+        s.planner->SetNagamoriRules(s.neutral && s.level == 4 && p->m_charId == 6);
         s.player->SetPlanner(s.planner.get(), side, g_fast ? -1 : kCpuPatience,
                              g_fast ? -1 : kPatienceAgain);
         if (!s.player->Planning()) {

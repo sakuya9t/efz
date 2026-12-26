@@ -246,6 +246,31 @@ void Objects(Exchange& e, CPlayer* owner, CPlayer* self, int toward)
         if (owner != self)
             e.foeObject = true;
         const auto& o = owner->m_objects[i];
+        if (owner == self && self->m_charId == 6) {
+            using N = CNagamori;
+            int gap = int(std::abs(o.x - (*self->m_opponent)->x));
+            // A 2C checks a 90 x 50 radius about (x, -10). The
+            // persistent note bobs out of that box on each cycle.
+            bool low = std::abs(o.x - self->x) < 90 && std::abs(o.y + 10) < 50;
+            if (o.pattern == N::kObjSuperBomb && gap < e.noteGap) {
+                e.noteGap = gap;
+                e.noteCooldown = std::max(0, int(static_cast<N*>(self)->m_objectTimer[i]) / 3);
+                e.lowNote = low;
+            }
+            if (o.pattern == N::kObjBomb && low && gap <= 70)
+                e.shortNote = true;
+            // The attack boxes are still empty while the fuse burns.
+            if (o.pattern == N::kObjExplosion && gap <= 70 && o.y >= -100 &&
+                (o.frame < 14 || (o.frame == 14 && !o.timer))) {
+                const auto& anim = owner->anims[o.pattern];
+                if (anim.frames && anim.frameCount > 14) {
+                    int ticks = -o.timer;
+                    for (int j = o.frame; j < 14; ++j)
+                        ticks += anim.frames[j].duration;
+                    e.explosionIn = std::min(e.explosionIn, (ticks + 2) / 3);
+                }
+            }
+        }
         if (owner == self && self->m_charId == 2) {
             // Idle has no attack boxes. Frame 3 is the first one which
             // faces the opponent and reads D commands in UpdateObjects.
@@ -349,7 +374,11 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
          command == kCmd236D ||
          ((command == kCmd236B || command == kCmd623A || command == kCmd623B) &&
           p->pattern >= CMai::k5A && p->pattern <= CMai::k4C && p->m_attackResult == 2));
-    if (ExCancel(p, command) || roll || mai) {
+    bool noteCancel = p->m_charId == 6 && p->m_attackResult == 2 &&
+        p->pattern >= CNagamori::k5A && p->pattern <= CNagamori::k6B &&
+        (command == kCmd214A || command == kCmd214B || command == kCmd236A ||
+         command == CNagamori::kCmd214214A);
+    if (ExCancel(p, command) || roll || mai || noteCancel) {
         p->m_command = command;
         return command;
     }
@@ -360,6 +389,9 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
         bool charge = p->m_charId == 12 &&
             ((p->pattern == CEXNanase::k6C && (blocked || p->m_attackResult == 3)) ||
              (p->pattern == CEXNanase::kDash2B && blocked));
+        if (p->m_charId == 6 && p->pattern == CNagamori::k6B &&
+            (blocked || p->m_attackResult == 3))
+            charge = true;
         // Sayuri's 236A sets attackResult before releasing the star.
         // Only the cancel window after its frame-4 spawn is useful here.
         if (p->m_charId == 9 && p->pattern == CSayuri::k236A && p->frame == 5 &&
@@ -420,6 +452,9 @@ bool CanConfirm(CPlayer* p, bool handed, JamSetup setup)
     if (p->m_charId == 10 || p->m_charId == 22)
         return (p->pattern == CNayuki::k5C && p->m_attackResult == 3) ||
                (setup != JamSetup::None && p->pattern <= kLand && p->y == 0);
+    if (p->m_charId == 6)
+        return !handed && ((p->pattern == CNagamori::k6B && p->m_attackResult == 3) ||
+            (p->m_comboHits == 1 && (p->pattern == kInstantCharge || p->pattern == kStand)));
     return p->m_charId == 12 && !handed;
 }
 
@@ -467,6 +502,18 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     }
     if (p->m_charId == 4)
         e.shotReady = static_cast<CAkane*>(p)->m_helperState == 0;
+    if (p->m_charId == 6) {
+        e.shotOut = static_cast<CNagamori*>(p)->m_shotState != 0;
+        e.nagamoriBlocked = p->m_attackResult == 2 && p->pattern >= CNagamori::k5A &&
+                            p->pattern <= CNagamori::k6B;
+        if (q->pattern >= kGuardStandLight && q->pattern <= kGuardCrouchHeavy) {
+            const auto& guard = q->anims[q->pattern];
+            int ticks = q->m_hitstop - q->timer;
+            for (int j = q->frame; j < guard.frameCount; ++j)
+                ticks += guard.frames[j].duration;
+            e.blockLeft = std::max(0, ticks / 3);
+        }
+    }
     if (p->m_charId == 8)
         e.shotReady = static_cast<CShiori*>(p)->m_summonOut == 0;
     if (p->m_charId == 9)
@@ -474,8 +521,10 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     // Nayuki can start 5D during the fall onto the floor, before the
     // prone period used for jump setups. Allow for the shorter lie timers.
     bool nayuki = p->m_charId == 10 || p->m_charId == 22;
-    bool landing = nayuki && (q->pattern == kKnockdownHittable || q->pattern == kKnockdown);
-    bool prone = (nayuki || p->m_charId == 2 || p->m_charId == 9 || p->m_charId == 12) &&
+    bool landing = (nayuki || p->m_charId == 6) &&
+                   (q->pattern == kKnockdownHittable || q->pattern == kKnockdown);
+    bool prone = (nayuki || p->m_charId == 2 || p->m_charId == 6 ||
+                  p->m_charId == 9 || p->m_charId == 12) &&
                  q->pattern == kLyingDown && !q->frame;
     // During 5C hitstop, project the standard launch only as far as
     // guaranteed hitstun. An earlier air recovery cancels the roll plan.
@@ -562,11 +611,12 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
         e.jabContact[1] = NormalContact(p, q, toward, 0xcc);
     }
     // The low box of close 5B only reaches 38 px and stops 38 px
-    // above the floor. Check crouching attacks as well as idle crouch.
+    // above the floor. Recovery poses can also duck under it without
+    // the crouch flag, as on Nagamori's blocked 236236 level 2.
     if (p->m_charId == 12 && !confirm && !e.height && !e.otherHeight &&
         e.distance < 50 && e.cancellable && q->pattern < 505 &&
         q->frame < q->anims[q->pattern].frameCount && q->m_patterns[q->pattern].frames &&
-        (q->m_patterns[q->pattern].frames[q->frame].flagsB0 & kStateCrouching))
+        (e.recovery || (q->m_patterns[q->pattern].frames[q->frame].flagsB0 & kStateCrouching)))
         e.closeBMiss = NormalContact(p, q, toward, CEXNanase::k5BClose, e.awakened ? 2 : 0) < 0;
     if (e.otherHeight && (e.height || e.foe == kDashForward ||
         e.foe == kAirRecoveryForward || e.foe == kAirRecoveryBack) && e.distance < 125 &&

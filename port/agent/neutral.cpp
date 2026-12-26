@@ -339,6 +339,7 @@ void Neutral::Reset()
     shotHit = 0;
     maiPressure = 0;
     maiMix = Mix::None;
+    noteLinks = 0;
     command = buffered = grabFollow = 0;
     lastGuard = Back | Down;
 }
@@ -663,6 +664,150 @@ int Neutral::MaiPressure(const Exchange& e)
     return Down | A;
 }
 
+// 214214A stays on screen after detonation. A short note placed
+// between blasts can keep the string going during its 40F cooldown.
+int Neutral::NagamoriPressure(const Exchange& e)
+{
+    using N = CNagamori;
+    int d = e.distance;
+    int wall = 599 - e.room - d;
+    bool persistent = e.noteGap <= 60;
+    bool fuse = e.explosionIn <= 17;
+    bool down = Knockdown(e.foe) && e.wakeIn;
+    if (e.height || e.otherHeight || e.seal >= 2 || d > 180 ||
+        RG(e.foe) || e.shot <= 10 || e.strike <= 7 || (!down && e.invulnerable))
+        return -1;
+    bool canPlace = !e.shotOut && e.power > 50;
+    bool meter = !e.shotOut && e.power >= 1000 && !persistent && wall <= 60;
+    // Without the persistent note, cancel the sweep into a drifting
+    // 214B. Recheck the gap before chasing the note with 236A.
+    if (!persistent && !fuse && !e.shotOut && e.cancellable) {
+        if (e.nagamoriBlocked && e.blockLeft) {
+            if ((e.self == N::k2B || e.self == N::k5BClose) && d <= 63)
+                return Down | C;
+            if (e.self == N::k2C && canPlace && (!meter || d > 65) && d <= 98) {
+                command = kCmd214B;
+                return 0;
+            }
+        }
+        if (last == N::k214B && e.self == kStand && d >= 72 && d <= 165 &&
+            (e.blockLeft || e.foe <= kCrouch)) {
+            command = kCmd236A;
+            return 0;
+        }
+    }
+    if (wall > 60)
+        return -1;
+    bool trigger = e.shortNote || (persistent && e.lowNote && e.noteCooldown <= 6);
+    // The blast inflicts 22F of heavy blockstun. Start the 19F
+    // overhead under the next blast, or just after a fresh one.
+    bool overhead = d <= 82 && e.rf && (e.blockLeft >= 20 ||
+                    (fuse && e.explosionIn <= e.blockLeft && e.explosionIn >= 2));
+    if (e.nagamoriBlocked && e.cancellable && e.blockLeft &&
+        (persistent || fuse || e.shortNote || (meter && d <= 65))) {
+        if (e.self == N::k2C) {
+            if (canPlace && fuse && e.explosionIn >= 8 && d <= 92)
+                command = kCmd214A;
+            else if (meter && d <= 66)
+                command = N::kCmd214214A;
+            else if (!e.shotOut && !fuse && persistent)
+                command = kCmd236A;
+            return 0;
+        }
+        if (e.self == N::k5C || e.self == N::k5BFar) {
+            if (!e.shotOut)
+                command = kCmd236A;
+            return 0;
+        }
+        if (e.self == N::k5A || e.self == N::k2A || e.self == N::k5BClose || e.self == N::k2B) {
+            if (persistent && overhead && fuse)
+                return F | B;
+            if (!e.shotOut && d <= 80 && (trigger || meter || e.self == N::k2B))
+                return Down | C;
+            // A second light delays the sweep until the note descends.
+            // 2B here pushes the next short note out of blast range.
+            if (persistent && e.self == N::k2A && d <= 30 && !e.shotOut)
+                return Down | A;
+            if (d <= 48 && (e.self == N::k5A || e.self == N::k2A))
+                return Down | B;
+            if (!e.shotOut)
+                command = kCmd236A;
+            return 0;
+        }
+    }
+    bool run = e.self == kDashForward;
+    if (!e.cancellable || (e.self > kCrouch && e.self != kStandUp && e.self != kCrouchDown &&
+        e.self != kLand && !run && e.self != kDashStop))
+        return -1;
+    if (down && meter && e.wakeIn >= 33 && d <= 65) {
+        // 65 frames of animation, 40 of which freeze the opponent.
+        command = N::kCmd214214A;
+        return 0;
+    }
+    auto closeGap = [&]() -> int {
+        if (dash && taps)
+            return --taps ? dashDir : 0;
+        if (dash)
+            return F;
+        return Dash(e, F, 1);
+    };
+    if (down && d > 65 && e.wakeIn >= 36 + (d - 65) / 4 && meter)
+        return run || d <= 87 || e.seal ? F : closeGap();
+    if (!persistent && !fuse && !e.shortNote)
+        return -1;
+    if (down) {
+        if (canPlace && !e.shortNote && e.wakeIn >= 31 && d <= 60) {
+            command = kCmd214A;
+            return 0;
+        }
+        if (e.wakeIn > 7 && d <= 70)
+            return 0;
+        if (d <= 78 && !e.shotOut && trigger)
+            return Down | C;
+        return d > 43 ? F : Down | A;
+    }
+    if (e.foe >= kFirstCharacterAction)
+        return -1;
+    if (run)
+        return d > 97 ? F : Down | A;
+    // 214A takes 24F, but the blasts are only 17F apart. A new note
+    // needs 7F to appear. Even on the detonation tick we can place it
+    // for the following blast if this one retriggers the long note.
+    bool covered = fuse && e.blockLeft && e.explosionIn <= e.blockLeft;
+    bool relay = persistent && e.noteCooldown <= e.explosionIn;
+    if (covered && canPlace && noteLinks < 6 && d <= 100 &&
+        (e.explosionIn >= 7 || relay)) {
+        command = kCmd214A;
+        return 0;
+    }
+    // A few steps under the delayed blast put 6B back in range.
+    if (e.rf && covered && relay && d > 82 && d <= 95 && e.explosionIn >= 3)
+        return F;
+    if (overhead && (fuse || noteLinks))
+        return F | B;
+    // Rep 12732 uses 662A under the last two blasts to start over.
+    if (d > 70 && !e.seal && !e.shotOut && (covered || e.blockLeft >= 15))
+        return closeGap();
+    // Walk back into 2C range during the last explosion. Each
+    // blocked sweep pushes Nagamori about 43 px away from the wall.
+    if (!e.rf && persistent && d > 24 && e.blockLeft >= 8 && e.noteCooldown >= 8 &&
+        e.noteCooldown <= 14 && !fuse && !e.shotOut)
+        return F;
+    if (d > 40 && e.blockLeft > 10 && persistent && !e.shotOut)
+        return F;
+    if (d <= 78 && trigger && !e.shotOut && !fuse)
+        return Down | C;
+    if (d <= 40)
+        return Down | A;
+    if (d <= 90 && (fuse || e.blockLeft >= 6))
+        return F;
+    if (!e.shotOut && d <= 145 && !fuse) {
+        command = kCmd236A;
+        return 0;
+    }
+    return -1;
+}
+
 int Neutral::Air(const Exchange& e)
 {
     int dx = e.distance - 4 * e.closing;
@@ -891,6 +1036,10 @@ int Neutral::Ground(const Exchange& e)
     }
     int budget = e.foe >= 0xc8 || e.closing >= 4 ? 6 : e.cover ? 18 : 12;
     int poke = Opener(s, d, budget, Chance(45), std::clamp(e.closing, -3, 6));
+    // Mai can stop walking before far 5B reaches her and punish its
+    // recovery with 2B. Don't count on her closing the remaining gap.
+    if (skill == 3 && id == 12 && other == 2 && !e.cover && poke == B && d > s.pokes[5].reach)
+        return F;
     // Mishio's far 5B beats a simultaneous 2B. Take a short step and
     // recheck. Punishes and RG replies are handled before this choice.
     if (vsMishio && d >= styles[other].farAt && poke == (Down | B) && !e.cover)
@@ -1120,6 +1269,11 @@ int Neutral::BaitNayuki(const Exchange& e)
 int Neutral::Decide(const Exchange& e)
 {
     const Skill& l = levels[skill];
+    if (skill == 3 && id == 6 && e.self == CNagamori::k6B && e.rf &&
+        e.nagamoriBlocked && e.blockLeft && !e.recoilCounter) {
+        command = kCmd22C;
+        return 0;
+    }
     if (slip && (e.frozen || e.self > 3))
         slip = 0;
     if (skill == 3 && id == 12) {
@@ -1218,6 +1372,11 @@ int Neutral::Decide(const Exchange& e)
         return 0;
     if (skill == 3 && id == 2) {
         int input = MaiPressure(e);
+        if (input >= 0)
+            return input;
+    }
+    if (skill == 3 && id == 6) {
+        int input = NagamoriPressure(e);
         if (input >= 0)
             return input;
     }
@@ -1359,6 +1518,14 @@ int Neutral::Decide(const Exchange& e)
             return e.height ? 0 : Down;
         return e.height ? Back : Back | Down;
     }
+    // Mai's 6C into 623 leaves a gap before the familiar strikes
+    // around frame 29-30. Don't dash into its still-empty attack box.
+    // Once the shot is visible, let Guard time the RG as usual.
+    if (skill == 3 && id == 12 && other == 2 && !e.height &&
+        e.foe >= CMai::k623A && e.foe <= CMai::k623C && seen <= 30 && e.shot > 14) {
+        dash = think = walk = 0;
+        return Back | Down;
+    }
     // A threat can interrupt movement, even in the middle of 66.
     int guard = Guard(e);
     if (guard >= 0) {
@@ -1447,6 +1614,20 @@ uint8_t Neutral::Step(const Exchange& e)
         return 0;
     }
     if (e.comboHits) {
+        if (skill == 3 && id == 6) {
+            if (e.self == CNagamori::k6B && e.connected && e.rf && e.cancellable) {
+                command = kCmd22C;
+                return 0;
+            }
+            // Rep 748. The combo player's input delay loses the link
+            // after IC. Release immediately if a note already launched.
+            if (e.comboHits == 1 && e.foe == kHitCrouchMedium && !e.shotOut &&
+                (e.self == kInstantCharge || (e.self == kStand && last == kInstantCharge))) {
+                last = e.self;
+                command = kCmd236A;
+                return 0;
+            }
+        }
         if (skill == 3 && (id == 10 || id == 22) && e.jamSetup == JamSetup::Super &&
             CanEatJam(e, 0))
             return kInputD;
@@ -1526,6 +1707,12 @@ uint8_t Neutral::Step(const Exchange& e)
             maiMix = Mix::None;
     }
     int input = Decide(e);
+    if (skill == 3 && id == 6 && last != e.self) {
+        if (e.self == CNagamori::k214A)
+            ++noteLinks;
+        else if (e.self >= kFirstCharacterAction || Guarding(e.self) || Knockdown(e.self))
+            noteLinks = 0;
+    }
     if (skill == 3 && id == 2)
         DirectFamiliar(e, input);
     if (skill == 3 && id == 12 && other == 17) {
@@ -1541,21 +1728,28 @@ uint8_t Neutral::Step(const Exchange& e)
             }
         }
     }
+    // On leaving blockstun, Ground can mistake a walk-in for our turn.
+    // Keep a medium only if it can reach during the remaining recovery.
+    if (skill == 3 && id == 12 && !e.height && !e.otherHeight &&
+        (e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown) &&
+        e.distance <= styles[id].pokes[1].reach && command == kCmdNone &&
+        (input == B || input == (Down | B))) {
+        bool blocked = last >= kGuardStandLight && last <= kGuardCrouchHeavy;
+        bool close = e.distance < styles[id].farAt;
+        const Poke& medium = styles[id].pokes[(input & Down) ? 3 : (close ? 2 : 5)];
+        bool punishable = e.recovery >= medium.touch && e.distance <= medium.reach &&
+                          !(input == B && close && e.closeBMiss);
+        // Mai and Shiori can contest close gaps with 5F mediums,
+        // including the return to neutral after both sides RG a jab.
+        bool jabGap = (other == 2 || other == 8) && !e.recovery && !Knockdown(e.foe);
+        if ((blocked && !punishable) || jabGap) {
+            input = Down | A;
+            reply2A = 0;
+        }
+    }
     if (id == 12 && skill == 3 && input == B && e.closeBMiss && e.distance < styles[id].farAt &&
         !e.height && !e.otherHeight && e.self != kDashForward)
         input = Down | A;
-    // Sleeping Nayuki steps forward after a blocked 2A. Shiori can
-    // contest any close gap with 5F near B or 2B. Keep true punishes.
-    bool nayukiReply = (other == 10 || other == 22) &&
-                       last >= kGuardStandLight && last <= kGuardCrouchHeavy;
-    bool shioriGap = other == 8 && !e.recovery && !Knockdown(e.foe);
-    if (skill == 3 && id == 12 && (nayukiReply || shioriGap) &&
-        (e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown) &&
-        !e.height && !e.otherHeight && e.distance <= 65 && command == kCmdNone &&
-        (input == B || input == (Down | B))) {
-        input = Down | A;
-        reply2A = 0;
-    }
     if (e.self != last && !RG(e.self))
         recoilReply = RG(last) && e.self >= kFirstCharacterAction;
     last = e.self;

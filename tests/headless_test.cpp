@@ -676,6 +676,73 @@ void TestJamRoutes()
     plan(2); // finish the round
 }
 
+void TestNagamoriRoutes()
+{
+    using efz::agent::Planner;
+    // A carries to the wall and B hits harder. Both copies start midscreen.
+    struct CornerWorld : FakeWorld {
+        bool left = false, tech = false, crossed = false;
+        bool bothCarry = false, triedRecovery = false;
+        bool Step(const uint8_t input[2]) override
+        {
+            triedRecovery |= (input[1] & 0x10) != 0;
+            return FakeWorld::Step(input);
+        }
+        void View(int side, float* out) override
+        {
+            FakeWorld::View(side, out);
+            bool carried = !g.hits && (g.move == 5 || bothCarry);
+            out[4] = left != (carried && crossed) ? -0.2f : 0.2f;
+            out[45] = carried ? (left ? -0.8f : 0.8f) : 0;
+            out[50] = g.hits ? 59 : tech ? 0x9d : 0x60;
+        }
+    } world;
+    Tiny t;
+    t.delay = 1;
+    t.table = {0x01, 0x10, 0x20};
+    t.bias = {10, 0, 0};
+    t.routes = {{0, 1, 0}, {0, 2, 0}};
+    efz::agent::Policy p;
+    std::string error;
+    auto file = TinyFile(t);
+    CHECK(p.Parse(file.data(), file.size(), &error));
+    Planner planner(&p, &world, 3);
+    world.g.hits = 1;
+    world.g.move = 6;
+    auto plan = [&](int expected, bool atWall = false, bool again = false) {
+        float view[efz::agent::kObsDim], history[6] = {};
+        world.View(0, view);
+        if (atWall)
+            view[45] = world.left ? -0.8f : 0.8f;
+        planner.Begin(0, 5, {0}, history, 0, true, view, 0, {}, again);
+        CHECK(planner.Work(Planner::Clock::time_point::max()));
+        CHECK(planner.chosen >= 0 && planner.route.at(0) == expected);
+        CHECK(planner.best == 300 && planner.dealt[planner.chosen] == (expected == 1 ? 100 : 300));
+    };
+    plan(2);
+    CHECK(!world.triedRecovery);
+    planner.SetNagamoriRules(true);
+    plan(1);
+    CHECK(world.triedRecovery);
+    plan(1, true, true); // a replan keeps the original goal
+    world.triedRecovery = false;
+    plan(2, true);       // a new combo already at the wall
+    CHECK(!world.triedRecovery);
+    world.bothCarry = true;
+    plan(2);
+    world.bothCarry = false;
+    world.left = true;
+    plan(1);
+    world.crossed = true;
+    plan(2); // Nagamori would leave herself in the corner
+    world.crossed = false;
+    world.tech = true;
+    plan(2);
+    world.tech = false;
+    world.g.hp = 300;
+    plan(2); // KO
+}
+
 // Round 15b's replanning, and the chooser for a first plan late. The agent's own play is
 // A every frame (100 a frame); B deals 300 and is another move (6). Route 0: A x 4, then
 // B x 100; route 1: A x 3, then B x `tail`, joined where its B first hit (step 3, move 6).
@@ -942,6 +1009,7 @@ int main()
     TestAgent();
     TestRoutes();
     TestJamRoutes();
+    TestNagamoriRoutes();
     TestReplan();
     TestFormat();
     if (g_failures) {

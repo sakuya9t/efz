@@ -27,6 +27,14 @@ const int kOppAction = 50;       // the view's opp_action
 bool Lying(int action) { return action >= 0x60 && action <= 0x63; }
 bool Recovering(int action) { return action == 0x9d || action == 0x9e; }
 
+// Recompute the wall behind the victim after a side switch. The 60 px
+// band is the same one Nagamori uses for 214214A on wake-up.
+bool AtWall(const float* view)
+{
+    const float x = 320.0f * (1.0f + view[45]); // opp_x
+    return view[4] > 0 ? x >= 619 - 60 : x <= 20 + 60;
+}
+
 // Recorded features use the view at the end of the blind input prefix, as does the
 // planner's copy. Match contact geometry, resources and animation, favoring a
 // damaging continuation among comparably close examples.
@@ -109,8 +117,10 @@ void Planner::Begin(int side, int starter, const std::vector<int>& actions, cons
 {
     Cancel();
     again_ = again;
-    if (!again)
+    if (!again) {
         comboSet_ = false;
+        carryToCorner_ = nagamoriRules_ && !AtWall(view);
+    }
     target = -1;
     side_ = side;
     starter_ = starter;
@@ -332,7 +342,7 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         uint8_t input[2];
         const int ending = routes.ending;
         input[side_] = ToScreen(bits, facing[side_]);
-        bool tech = ending > 0 || highJam_ || o.entry == kAirLink;
+        bool tech = ending > 0 || highJam_ || carryToCorner_ || o.entry == kAirLink;
         input[1 - side_] = ToScreen(tech && o.t % 2 ? kBackPress : kBack, facing[1 - side_]);
         if (!world_->Step(input))
             return true;
@@ -362,6 +372,12 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
         if (highJam_ && (o.over >= 0 || o.t + 1 == longest_)) {
             o.over = o.t;
             return CheckJam(o, deadline);
+        }
+        if (carryToCorner_ && o.over == o.t && o.dealt > 0) {
+            // Judge the actual end of the combo, not a wall touch on the
+            // way up or unconfirmed movement in a route's trailing inputs.
+            View(side_, now);
+            o.cornered = AtWall(now) && !Recovering((int)now[kOppAction]);
         }
         if (ending > 0) { // how it leaves the victim, to a little after its combo's end
             View(side_, now);
@@ -437,6 +453,14 @@ void Planner::Choose(size_t done)
             worth[j] = o.dealt + (o.dealt >= hp0_ || o.droppedJam ? jamValue : 0);
         } else {
             worth[j] = o.dealt + (o.down && !o.recovered ? ending : 0.0f);
+            if (carryToCorner_) {
+                // KO first, then corner carry, then damage within each group.
+                // Keep best and dealt in HP for the planner's callers.
+                if (o.dealt >= hp0_)
+                    worth[j] = o.dealt + hp0_ + ending;
+                else if (o.cornered)
+                    worth[j] += hp0_;
+            }
         }
     }
     for (size_t j = 0; j < n; j++) {

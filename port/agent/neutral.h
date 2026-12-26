@@ -52,6 +52,9 @@ struct Exchange {
     alignas(int) bool closeBMiss = false; // EX Nanase's close 5B clears the low hurtbox
     int familiarGap = -1; // Mai's idle, commandable familiar to the opponent, px
     bool familiarAttack = false, maiBlocked = false;
+    int noteGap = 999; // Nagamori's persistent note to the opponent, px
+    int noteCooldown = 0, explosionIn = 999, blockLeft = 0; // displayed frames
+    bool lowNote = false, shortNote = false, shotOut = false, nagamoriBlocked = false;
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
@@ -97,6 +100,7 @@ private:
     int maiPressure = 0;
     enum class Mix { None, Low, Moon, Throw };
     Mix maiMix = Mix::None;
+    int noteLinks = 0;
     // EX Nanase's four opportunities to guess. Keep branch counts across
     // combo handoffs, like the other opponent habits.
     int grabA[4] = {}, grabB[4] = {};
@@ -118,6 +122,7 @@ private:
     int Pressure(const Exchange& e);
     int MaiPressure(const Exchange& e);
     void DirectFamiliar(const Exchange& e, int input);
+    int NagamoriPressure(const Exchange& e);
     void ContinueGrab(const Exchange& e);
     int Air(const Exchange& e);
     int Ground(const Exchange& e);
