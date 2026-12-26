@@ -7,7 +7,8 @@
 // from that point; a library kept per victim: those landed on this opponent first) and
 // its own play (seeing the copy as late as it sees the game) are played on copies, the
 // opponent guarding once it can, until each combo ends. The one that dealt the most is
-// chosen if it beats its own play. The Player (policy.h) plays it once it sees its hit.
+// chosen if it beats its own play. Level 4 CPU play keeps the current route on ties
+// and replays a winning network rollout. The Player plays it after the queued inputs.
 // With routes.ending (redteam.Planner's ending) the victim on the copies also presses a
 // button every other frame, which recovers it in the air as soon as the game lets it, as a
 // person does; each option is played a few frames past its combo's end, and one that
@@ -108,18 +109,19 @@ public:
                uint8_t prev, bool deterministic, const float* view, int late = 0,
                const std::vector<int>& extra = std::vector<int>(), bool again = false);
     // What the plans aim at. 1 (an agent's, the default): the option worth the most, if
-    // that is more than its own play. Less (the game's CPU with combos: its level's share,
-    // play.cpp): a combo's first plan takes the option nearest that share of the most any
+    // that is more than its own play. A level 4 CPU also keeps ties. At lower levels,
+    // a combo's first plan takes the option nearest its level's share of the most any
     // option is worth, and a later plan of the combo the one nearest what is left of that
     // target (the target less what the combo has dealt between the two plans' starts); its
     // own play is one of the options. Ties go to what it would go on with (the first
     // played: the rest of its route, else its own play).
-    void SetShare(float share) { share_ = share; }
+    void SetCpuLevel(int level)
+    {
+        cpuLevel_ = level;
+        share_ = level / 4.0f;
+    }
+    static constexpr int kCpuCandidates = 96;
     float Share() const { return share_; }
-    // Its own play played last of the options, not first (the game's CPU with combos):
-    // a plan due before it is done is then chosen from the routes played by then, and the
-    // network's frames on the copies, half a plan's time, come after them.
-    void SetOwnLast(bool on) { ownLast_ = on; }
     void SetExNanaseRules(bool on) { exNanaseRules_ = on; }
     void SetNagamoriRules(bool on) { nagamoriRules_ = on; }
     // Works on the plan until `deadline`, or until it is done; true once done.
@@ -150,7 +152,7 @@ public:
     // A plan done:
     enum { kOwnPlay = -1, kExtra = -2, kAirLink = -3 };
     Outcome outcome = kNone;
-    int chosen = -1;          // the option chosen (an index into tried), -1 its own play
+    int chosen = -1;          // index into tried (including a recorded CPU rollout), -1 samples live
     std::vector<int> route;   // its actions, from where `actions` leave the game
     int offset = 0;           // the routes' actions are played from this one (delay + late)
     std::vector<int> tried;   // kAirLink, pool entries, kExtra, then kOwnPlay
@@ -171,7 +173,7 @@ private:
     struct Option {
         int entry = kOwnPlay; // a pool entry or a negative option code
         ExNanaseAirLink airLink{};
-        std::vector<int> linkActions;
+        std::vector<int> inputs; // generated air link or sampled CPU inputs
         bool started = false;
         int t = 0;
         float dealt = 0;
@@ -213,7 +215,7 @@ private:
     int longest_ = 0;
     int hp0_ = 0;
     float share_ = 1;
-    bool ownLast_ = false;
+    int cpuLevel_ = 0; // zero for a trained agent, 1..4 for a CPU combo file
     bool exNanaseRules_ = false;
     bool nagamoriRules_ = false, carryToCorner_ = false;
     int highJam_ = 0; // opponent level at the start of this plan, zero outside the matchup

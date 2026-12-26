@@ -49,7 +49,7 @@ of each fight how many combos it took over and the HP they cost.
 |---|---|---|
 | `[CpuCombo] Enabled` | `1` | `0`: the mod does nothing, as if it weren't loaded |
 | `[CpuCombo] Level` | `0` | `0`: the CPU's own level (OPTION's CPU LEVEL; in ARCADE with score, the stage's). `1`–`4`: always that one |
-| `[CpuCombo] MinPlanMs` | `2` | Milliseconds of planning each frame, even when the game has no time to spare |
+| `[CpuCombo] MinPlanMs` | `2` | Minimum planning time in ms per frame at levels 1–3. Level 4 uses spare time only and takes the best completed continuation when due |
 | `[CpuCombo] MaxPlanMs` | `14` | At most this much each frame. More time gives more routes, but costs frame rate on a slow computer |
 | `[Debug] Check` | `0` | `1`: counts, in the log, any of `efz.exe`'s own data that the planning left changed (there should be none) |
 | `[Debug] Watch` | `0` | `1`: the CPU keeps its side, and the log still counts its combos, to compare the game's own combos with the files' |

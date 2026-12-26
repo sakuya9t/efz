@@ -536,6 +536,7 @@ public:
     // agent sees its hit (< 0: until it is done), before the agent plays on without it;
     // againMs: the same for a later plan of the combo.
     void SetPlanner(Planner* planner, int side, double patienceMs, double againMs = 8);
+    void SetCpuPlanner(Planner* planner, int side, int level, bool realtime);
     // A plan not done when it is due: chosen from the options played by then
     // (Planner::Settle; the default), or dropped whole (false: as before 19 November).
     void SetSettle(bool on) { settle_ = on; }
@@ -658,8 +659,7 @@ private:
     std::vector<int> route_; // the route being played (actions), from routeAt_
     size_t routeAt_ = 0;
     bool routeOn_ = false;
-    std::vector<int> kept_; // the route it was on when it asked for the plan, played from
-    bool keptOn_ = false;   // `delay` on until the plan says otherwise
+    std::vector<int> kept_; // continuation after the queued inputs, if the plan is late
     bool planned_ = false;  // a plan made on a hit of this combo, of move plannedMove_
     int plannedMove_ = 0;
     int hitMove_ = 0, hitAge_ = 0; // its last hit's move, the frames since

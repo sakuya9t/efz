@@ -44,7 +44,10 @@ To keep both sides on the same community combo library, use the following comman
 Each selected character needs a matching file such as `agents/cpu/ayu.efzagent`
 with routes. A missing or mismatched file stops the run. The planner uses the CPU
 level's damage share and runs without a real-time deadline, like the game's
-`--fast` mode. This costs more simulation time. To enable it for one CPU only,
+`--fast` mode. Level 4 tries up to 96 library entries per starter and accepts
+both legacy files and [replay context files](agents.md#the-cpus-combos).
+Real-time play may finish only a subset, so matrix results measure the full
+search. To enable it for one CPU only,
 use a suffix such as `--versions rules+combo:4 stock:4` and omit `--combos`.
 
 ```sh

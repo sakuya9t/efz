@@ -879,20 +879,40 @@ controls with `CPlayer::m_cpu` off. Once the opponent is out of the hit
 reaction, down, or the round over, the CPU has the side back. The file's player sees what
 the CPU pressed in the frames it played, as its own inputs (`Player::Played`).
 
-Its route begins 8 frames after its hit (`kCpuLead`), whatever the file says (the
-league's files begin theirs on the step after, which needs a plan made at once); the
-plan is made in the time between frames, as an agent's, and a frame waits at most 8 ms
-for one, so the person's side never stutters. A plan not done when it is due is chosen
-from the routes played by then: for the CPU the routes are played first and the file's
-own play last (`Planner::SetOwnLast`), the network's frames on the copies being half of a
-plan's time.
+The CPU queues 8 frames of input after a hit. A longer `route_confirm` takes
+precedence, capped at the policy's observation delay. At level 4, the planner
+uses spare time between frames. When those inputs run out, the player picks
+from completed simulations without waiting for more. If none finished, it
+continues with the next unplayed input on the current route or falls back to
+the file's chooser or live policy. Levels 1–3 can spend up to another 8 ms
+planning. The native game's `--fast` mode and the CPU matrix finish the search
+without a real-time deadline.
 
-**The level.** OPTIONS' CPU level (in ARCADE with score, the stage's: the CPU's
-`m_cpuSkill`) sets what a combo aims at (`Planner::SetShare`): at level 4 the most
-damaging option the planner finds at the hit; at 3 the one nearest three quarters of
-that, at 2 half, at 1 a quarter, its own play among the options. A later plan of the same
-combo (the routes are planned again at each new move's hit) aims at what is left of the
-combo's target, so that the shares don't compound.
+**Level 4** tries the current continuation first and considers up to 96
+library entries for the move that hit. With the replay context files below,
+the first six keep the library's victim and damage order. The rest are ranked
+across the whole starter pool by spacing, heights, motion, corner, resources,
+animation, opponent and remaining damage. With legacy files, different
+18-frame input prefixes get priority after the first six. The network plays
+last. Ties favor continuing the current route, then the library. If the
+network wins, the CPU reuses the exact inputs that scored through the last hit.
+
+To add context to existing `routes:1` CPU files, use the matching archive
+with `combos/<character>.npz`, `datasets/<character>/matches.csv` and the
+per-side replay observations. The converter checks the library digest, input
+sequences and contact frames. It writes new `routes:2` files to a separate
+directory and refuses to overwrite existing files.
+
+```sh
+python runs/human-ayu/route_context32.py --cpu --base tmp/cpu-combos \
+    --archive ~/data/efz-replays --out agents/cpu
+```
+
+**Difficulty** comes from OPTIONS or the stage in scored ARCADE
+(`m_cpuSkill`). Level 4 takes the highest scoring continuation. Levels 3, 2
+and 1 use the file's candidate limit and aim for three quarters, half and a
+quarter of the best score respectively. At each new move's hit, these levels
+aim for the remaining portion of the original target.
 
 **Records.** A fight's record names the file (`cpu_combos`, and `cpu_combo_share`) and has
 a `cpu` line at each tick the side changed hands ([logging.md](logging.md)); replaying the
@@ -905,8 +925,8 @@ write. `--cpu-combos on` or `off` sets it for one run. In OPTIONS it is CPU COMB
 fourth page, NATIVE (Tab or C turns the pages: the game's own first, then EfzRevival's
 two, then the native game's; [native.md](native.md), "OPTIONS").
 
-Measured on 20 November (this Linux machine; VS CPU, Akane's file against an idle
-Nagamori): with no time limit on the plans (`--fast`), the combos' damage rose with the
+Before the level 4 search change, on 20 November (Linux, Akane against an idle
+Nagamori in VS CPU), with no time limit on the plans (`--fast`), the combos' damage rose with the
 level, a mean of 400, 489, 688 and 1,244 HP from level 1 to 4 (the CPU's first hit
 included); in real time at level 4, 51 plans in a minute's fight, a route played in 48,
 49 of them chosen from the routes played by then, the game waiting 8 ms a plan.

@@ -1237,7 +1237,6 @@ void Player::Reset()
     routeAt_ = 0;
     routeOn_ = false;
     kept_.clear();
-    keptOn_ = false;
     planned_ = false;
     hitMove_ = hitAge_ = 0;
     prevHits_ = 0;
@@ -2509,6 +2508,15 @@ void Player::OkiResult(const float* view)
     }
 }
 
+void Player::SetCpuPlanner(Planner* planner, int side, int level, bool realtime)
+{
+    planner->SetCpuLevel(level);
+    // At level four only spend spare frame time. On the due frame use
+    // completed options immediately, even if the wider search is unfinished.
+    const double wait = !realtime ? -1 : level == 4 ? 0 : 8;
+    SetPlanner(planner, side, wait, wait);
+}
+
 void Player::SetPlanner(Planner* planner, int side, double patienceMs, double againMs)
 {
     const Policy& p = *policy_;
@@ -2586,13 +2594,13 @@ void Player::Begin(const float* view, bool deterministic)
     stats_.again += planned_;
     pendingFirst_ = !planned_;
     waitMs_ = planned_ ? againMs_ : patienceMs_;
-    keptOn_ = (int)rest.size() > lead;
-    std::vector<int> extra;
-    if (keptOn_)
-        extra.assign(rest.begin() + lead, rest.end());
-    kept_ = keptOn_ ? rest : std::vector<int>();
-    planner_->Begin(side_, hitMove_, actions, hist.data(), prev, deterministic, view, hitAge_, extra,
-                    planned_);
+    // The CPU may queue fewer frames than the model's observation delay.
+    // Resume exactly where those inputs end if no new plan arrives.
+    kept_.clear();
+    if ((int)rest.size() > lead)
+        kept_.assign(rest.begin() + lead, rest.end());
+    planner_->Begin(side_, hitMove_, actions, hist.data(), prev, deterministic, view, hitAge_,
+                    kept_, planned_);
     pendingMove_ = hitMove_;
     pendingOffset_ = lead + hitAge_;
     Queue(actions, rest.size(), actions.size());
@@ -2611,21 +2619,16 @@ void Player::Result(const float* view)
     pending_ = false;
     Clock::time_point t0 = Clock::now();
     bool done = planner_->Done();
-    if (!done) {
+    if (!done && waitMs_ != 0) {
         Clock::time_point until = waitMs_ < 0 ? Clock::time_point::max()
             : t0 + std::chrono::duration_cast<Clock::duration>(
                        std::chrono::duration<double, std::milli>(waitMs_));
         done = planner_->Work(until);
     }
-    double waited = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-    stats_.waitedMs += waited;
-    stats_.waitedMsMost = std::max(stats_.waitedMsMost, waited);
     int hits = Hits(view);
-    bool kept = keptOn_;
-    keptOn_ = false;
-    if (hits > 0 && kept) {
+    if (hits > 0 && !kept_.empty()) {
         route_.swap(kept_);
-        routeAt_ = (size_t)policy_->delay;
+        routeAt_ = 0;
         routeOn_ = true;
     }
     kept_.clear();
@@ -2633,6 +2636,9 @@ void Player::Result(const float* view)
         stats_.settled++;
         done = true;
     }
+    double waited = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    stats_.waitedMs += waited;
+    stats_.waitedMsMost = std::max(stats_.waitedMsMost, waited);
     if (!done) {
         planner_->Cancel();
         stats_.late++;

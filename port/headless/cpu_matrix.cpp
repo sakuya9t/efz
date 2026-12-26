@@ -86,12 +86,10 @@ struct Driver {
         }
         if (policy) {
             planner = std::make_unique<agent::Planner>(policy, world, uint64_t(seed) + 1);
-            planner->SetShare(e.level / 4.0f);
-            planner->SetOwnLast(true);
             planner->SetExNanaseRules(rules && e.level == 4 && e.character == 12);
             planner->SetNagamoriRules(rules && e.level == 4 && e.character == 6);
             player = std::make_unique<agent::Player>(policy, seed);
-            player->SetPlanner(planner.get(), side, -1, -1);
+            player->SetCpuPlanner(planner.get(), side, e.level, false);
             if (!player->Planning())
                 throw std::runtime_error("CPU combo file cannot plan every frame");
         }

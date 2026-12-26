@@ -226,12 +226,8 @@ bool g_fast = false;
 // (ms): a local match can stutter a little, a network match should not; for a later plan
 // of the combo (replan), half a frame: the combo goes on with its route meanwhile.
 const double kPatienceLocal = 40, kPatienceNet = 8, kPatienceAgain = 8;
-// The CPU's combos: the steps after its hit at which a route begins (at most: a file's
-// route_confirm or delay may be fewer), the frames' idle time for its plan meanwhile;
-// and how long a frame waits for one not done then: hardly, the stutter would be the
-// person's.
+// Give the CPU spare frame time to plan before the route starts.
 using agent::kCpuLead;
-const double kCpuPatience = 8;
 const int kArcade = 0, kArcadeScore = 2, kVsCpu = 3; // CGame::m_gameMode
 
 const unsigned char kRight = 0x01, kLeft = 0x02, kDown = 0x04, kUp = 0x08, kA = 0x10, kC = 0x40;
@@ -777,7 +773,7 @@ void Cycle(int side, int step)
 // it, or the round over, the CPU has the side back. This is evaluate.py --p2-cpu-combos,
 // in the game.
 //
-// The CPU's level sets what the combos aim at (Planner::SetShare): its skill (OPTIONS'
+// The CPU's level sets what the combos aim at (Planner::SetCpuLevel): its skill (OPTIONS'
 // level; in arcade with score, the stage's), level 4 the most damaging option the planner
 // finds at the hit, 3 the one nearest three quarters of that, 2 half, 1 a quarter. A
 // route begins kCpuLead steps after the hit.
@@ -873,13 +869,13 @@ bool CpuLoad(CpuFile& e)
     if (p->routes.confirm <= 0 || p->routes.confirm < kCpuLead)
         p->routes.confirm = kCpuLead;
     e.policy = p;
-    LogInfo("agent", "%s: \"%s\"%s, %s, the CPU's combos from %d routes (%s), planned %s, %d "
-                     "tried, the route %d steps after its hit",
+    LogInfo("agent", "%s: \"%s\"%s, %s, the CPU's combos from %d routes (%s), planned %s, up to %d "
+                     "candidates at level 4, the route %d steps after its hit",
             e.path.c_str(), p->name.c_str(), p->version.empty() ? "" : (" " + p->version).c_str(),
             CharacterLabel(p->character).c_str(), (int)p->routes.list.size(),
             p->routes.source.c_str(),
             p->routes.replan ? "again at each new move's hit" : "at the first hit",
-            p->routes.perStart, std::min(p->routes.confirm, p->delay));
+            agent::Planner::kCpuCandidates, std::min(p->routes.confirm, p->delay));
     return true;
 }
 
@@ -934,12 +930,9 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         s.planner.reset(new agent::Planner(s.policy.get(), &g_world, Seed()));
         s.level = std::max(1, std::min(4, (int)lround(p->m_cpuSkill)));
         s.share = s.level / 4.0f;
-        s.planner->SetShare(s.share);
-        s.planner->SetOwnLast(true);
         s.planner->SetExNanaseRules(s.neutral && s.level == 4 && p->m_charId == 12);
         s.planner->SetNagamoriRules(s.neutral && s.level == 4 && p->m_charId == 6);
-        s.player->SetPlanner(s.planner.get(), side, g_fast ? -1 : kCpuPatience,
-                             g_fast ? -1 : kPatienceAgain);
+        s.player->SetCpuPlanner(s.planner.get(), side, s.level, !g_fast);
         if (!s.player->Planning()) {
             LogWarn("agent", "%s: can't plan combos (it must decide every frame, see the game "
                              "late and see its own inputs)", e->path.c_str());

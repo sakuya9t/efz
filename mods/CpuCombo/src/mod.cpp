@@ -54,12 +54,8 @@ namespace {
 namespace agent = efz::agent;
 typedef std::chrono::steady_clock Clock;
 
-// The steps after its hit at which a route begins (at most: a file's route_confirm or
-// delay may be fewer), the frames' idle time for its plan meanwhile; how long a frame
-// waits for a combo's first plan not done then (hardly: the stutter would be the
-// person's), and for a later plan of the combo. As the native game's.
+// Give the CPU spare frame time to plan before the route starts.
 const int kCpuLead = 8;
-const double kCpuPatience = 8, kPatienceAgain = 8;
 
 Settings g_settings;
 std::wstring g_modDir, g_gameDir;
@@ -216,13 +212,13 @@ bool CpuLoad(CpuFile& e)
     if (p->routes.confirm <= 0 || p->routes.confirm < kCpuLead)
         p->routes.confirm = kCpuLead;
     e.policy = p;
-    LogInfo("agent", "%s: \"%s\"%s, %s, the CPU's combos from %d routes (%s), planned %s, %d "
-                     "tried, the route %d steps after its hit",
+    LogInfo("agent", "%s: \"%s\"%s, %s, the CPU's combos from %d routes (%s), planned %s, up to %d "
+                     "candidates at level 4, the route %d steps after its hit",
             e.path.c_str(), p->name.c_str(), p->version.empty() ? "" : (" " + p->version).c_str(),
             CharacterLabel(p->character).c_str(), (int)p->routes.list.size(),
             p->routes.source.c_str(),
             p->routes.replan ? "again at each new move's hit" : "at the first hit",
-            p->routes.perStart, std::min(p->routes.confirm, p->delay));
+            agent::Planner::kCpuCandidates, std::min(p->routes.confirm, p->delay));
     return true;
 }
 
@@ -268,9 +264,7 @@ void CpuSetUp(CPlayer* const players[2], CGame* game)
         s.policy = e->policy;
         s.player.reset(new agent::Player(s.policy.get(), Seed()));
         s.planner.reset(new agent::Planner(s.policy.get(), g_world, Seed()));
-        s.planner->SetShare(s.share);
-        s.planner->SetOwnLast(true);
-        s.player->SetPlanner(s.planner.get(), side, kCpuPatience, kPatienceAgain);
+        s.player->SetCpuPlanner(s.planner.get(), side, s.level, true);
         if (!s.player->Planning()) {
             LogWarn("agent", "%s: can't plan combos (it must decide every frame, see the game "
                              "late and see its own inputs)", e->path.c_str());
@@ -466,7 +460,7 @@ bool Busy()
 }
 
 // Between frames: the plans worked on until the timer says the next frame is due (but
-// for minPlanMs at least, and maxPlanMs at most). True if the frame's signal was taken.
+// for minPlanMs at least on levels 1-3, and maxPlanMs at most). True if the frame's signal was taken.
 bool Idle(HANDLE event)
 {
     int scene = SceneId();
@@ -486,11 +480,17 @@ bool Idle(HANDLE event)
             signaled = true;
         if ((signaled && now >= least) || now >= most)
             break;
-        Clock::time_point until = std::min(now + std::chrono::milliseconds(2), signaled ? least : most);
+        Clock::time_point until = std::min(now + std::chrono::microseconds(500),
+                                           signaled ? least : most);
+        bool worked = false;
         for (Side& s : g_cpu) {
-            if (s.planner && s.planner->Busy())
+            if (s.planner && s.planner->Busy() && (!signaled || s.level < 4)) {
                 s.planner->Work(until);
+                worked = true;
+            }
         }
+        if (!worked)
+            break;
     }
     return signaled;
 }

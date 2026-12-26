@@ -589,6 +589,110 @@ void TestRoutes()
     printf("routes: planned, played, dropped when the game is elsewhere or the plan late\n");
 }
 
+void TestCpuRoutes()
+{
+    using namespace efz::agent;
+    Tiny t;
+    t.format = 2;
+    t.delay = 3;
+    t.table = {0x01, 0x10, 0x20, 0x40};
+    t.bias = {-100, 100, -100, -100}; // the network always presses A
+    t.routes = {{0, 1}, {0, 3}};
+    Policy p;
+    auto load = [&]() {
+        auto file = TinyFile(t);
+        std::string error;
+        CHECK(p.Parse(file.data(), file.size(), &error));
+        p.routes.confirm = 1;
+    };
+    load();
+    FakeWorld world;
+    world.g.hits = 1;
+    world.g.hp = 100; // any attack ends the round
+    float view[kObsDim], hist[6] = {};
+    world.View(0, view);
+    auto run = [&](int level, const std::vector<int>& extra = {}, bool partial = false) {
+        Planner plan(&p, &world, 3);
+        if (level)
+            plan.SetCpuLevel(level);
+        plan.Begin(0, 5, {0}, hist, 0, true, view, 0, extra);
+        if (partial) {
+            int before = world.steps;
+            CHECK(!plan.Work(Planner::Clock::time_point::min()));
+            CHECK(world.steps == before);
+            plan.SetBudget(2); // prefix and one continuation
+            CHECK(!plan.Work(Planner::Clock::time_point::max()));
+            CHECK(plan.Settle() && plan.partial && plan.played == 1);
+        } else {
+            CHECK(plan.Work(Planner::Clock::time_point::max()));
+        }
+        return plan;
+    };
+    // Equal scores keep the current route, then prefer a recorded route.
+    CHECK(run(0).chosen == -1);
+    CHECK(run(4).chosen == 0);
+    for (bool partial : {true, false}) {
+        auto plan = run(4, {3}, partial);
+        CHECK(plan.chosen >= 0 && plan.tried[plan.chosen] == Planner::kExtra);
+        CHECK(plan.route == std::vector<int>{3});
+    }
+    // Both recordings miss. Play back the network's winning input.
+    t.routes = {{0, 0}};
+    load();
+    // With only the miss finished, keep live play.
+    CHECK(run(4, {}, true).chosen == -1);
+    auto net = run(4);
+    CHECK(net.chosen >= 0 && net.tried[net.chosen] == Planner::kOwnPlay);
+    CHECK(net.route == std::vector<int>{1});
+
+    t.routes.assign(110, {0, 1});
+    t.routes[80][1] = 2;
+    load();
+    CHECK(run(3).tried.size() == 13);
+    auto legacy = run(4);
+    CHECK(legacy.tried.size() == Planner::kCpuCandidates + 1);
+    CHECK(legacy.tried[6] == 80);
+    p.routes.contextKeep = 1;
+    p.routes.context.assign(110 * Routes::kContextWidth, 0);
+    for (int i = 0; i < 110; i++)
+        p.routes.context[i * Routes::kContextWidth] = i == 108 ? 0 : 0.8f;
+    auto ranked = run(4);
+    CHECK(ranked.tried.size() == Planner::kCpuCandidates + 1);
+    CHECK(ranked.tried[0] == 0 && ranked.tried[1] == 108);
+
+    // Even if the whole pool fits, order it for partial settlement. A
+    // 0.06 spacing error costs less than missing a bar or the RF threshold.
+    t.routes.assign(3, {0, 1});
+    load();
+    p.routes.contextKeep = 0;
+    p.routes.context.assign(3 * Routes::kContextWidth, 0);
+    p.routes.context[8] = 0.34f;
+    p.routes.context[Routes::kContextWidth + 6] = 0.5f;
+    p.routes.context[2 * Routes::kContextWidth] = 0.06f;
+    CHECK(run(4, {}, true).tried[0] == 2);
+
+    // A late replan must resume after the one queued input, even though
+    // the policy's observation delay is three. No simulation on the due frame.
+    t.replan = true;
+    t.routes = {std::vector<uint8_t>(130, 2)};
+    t.routes[0][3] = 3;
+    load();
+    FakeWorld live;
+    Planner planner(&p, &live, 3);
+    Player player(&p, 7);
+    player.SetCpuPlanner(&planner, 0, 4, true);
+    for (int input : {0x10, 0x10, 0x20, 0x20, 0x40}) {
+        live.View(0, view);
+        int before = live.steps;
+        uint8_t buttons[2] = {player.Step(view, true, true), 0x02};
+        CHECK(live.steps == before && buttons[0] == input);
+        if (live.g.frame == 1)
+            CHECK(planner.Work(Planner::Clock::time_point::max()));
+        live.Step(buttons);
+    }
+    CHECK(player.Stats().late == 1);
+}
+
 void TestJamRoutes()
 {
     using efz::agent::Planner;
@@ -628,7 +732,7 @@ void TestJamRoutes()
     auto file = TinyFile(t);
     CHECK(p.Parse(file.data(), file.size(), &error));
     Planner planner(&p, &world, 3);
-    planner.SetOwnLast(true);
+    planner.SetCpuLevel(4);
     world.g.hits = 1;
     world.g.move = 6;
     auto plan = [&](int expected, bool partial = false) {
@@ -1008,6 +1112,7 @@ int main()
     TestApi();
     TestAgent();
     TestRoutes();
+    TestCpuRoutes();
     TestJamRoutes();
     TestNagamoriRoutes();
     TestReplan();

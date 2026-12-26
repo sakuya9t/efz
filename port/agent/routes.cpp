@@ -29,11 +29,13 @@ bool Recovering(int action) { return action == 0x9d || action == 0x9e; }
 
 // Recompute the wall behind the victim after a side switch. The 60 px
 // band is the same one Nagamori uses for 214214A on wake-up.
-bool AtWall(const float* view)
+bool AtWall(float dx, float opponentX)
 {
-    const float x = 320.0f * (1.0f + view[45]); // opp_x
-    return view[4] > 0 ? x >= 619 - 60 : x <= 20 + 60;
+    const float x = 320.0f * (1.0f + opponentX);
+    return dx > 0 ? x >= 619 - 60 : x <= 20 + 60;
 }
+
+bool AtWall(const float* view) { return AtWall(view[4], view[45]); }
 
 // Recorded features use the view at the end of the blind input prefix, as does the
 // planner's copy. Match contact geometry, resources and animation, favoring a
@@ -54,6 +56,23 @@ float ContextDistance(const float* row, const float* v)
     }
     return distance;
 }
+
+// The CPU may only finish a small prefix of the pool before the deadline.
+// Compare the wall behind the victim (mirrored for P2) and actual spend
+// thresholds as well as the continuous gauges in ContextDistance.
+float CpuDistance(const float* row, const float* v)
+{
+    auto bars = [](float power) { return floorf(power * 3 + 0.001f); };
+    float d = ContextDistance(row, v);
+    if (AtWall(row[0], row[5]) != AtWall(v))
+        d += 2;
+    if ((row[6] >= 0.5f || row[7] > 0) && v[10] < 0.5f && !v[11])
+        d += 2;
+    if (bars(row[8]) > bars(v[9]))
+        d += 1;
+    return d;
+}
+
 const int kOppCharacter = 66;   // opp_character
 const int kInputFeatures = 6;
 const int kShortest = 240;      // its own play's combo is played this long at least
@@ -200,8 +219,10 @@ bool Planner::Prelude()
         }
         order.erase(std::remove_if(order.begin(), order.end(),
                                    [&](int e) { return size(e) <= offset; }), order.end());
-        const int count = std::min(routes.perStart, (int)order.size());
-        if (!routes.context.empty() && count < (int)order.size()) {
+        const int limit = cpuLevel_ == 4 ? kCpuCandidates : routes.perStart;
+        const int count = std::min(limit, (int)order.size());
+        // Even a small pool needs ordering when the CPU may settle early.
+        if (!routes.context.empty() && (cpuLevel_ == 4 || count < (int)order.size())) {
             int keep = std::min(count, routes.contextKeep);
             pool.assign(order.begin(), order.begin() + keep);
             std::vector<std::pair<float, int>> rank;
@@ -209,7 +230,8 @@ bool Planner::Prelude()
             for (int i = keep; i < (int)order.size(); ++i) {
                 const int e = order[i];
                 const float* row = routes.context.data() + (size_t)e * Routes::kContextWidth;
-                float dist = ContextDistance(row, expected);
+                float dist = cpuLevel_ == 4 ? CpuDistance(row, expected)
+                                             : ContextDistance(row, expected);
                 if (routes.list[routes.pool[e].route].opponent != (int)expected[kOppCharacter])
                     dist += 0.65f;
                 rank.emplace_back(dist, e);
@@ -220,6 +242,28 @@ bool Planner::Prelude()
         } else {
             pool.assign(order.begin(), order.begin() + count);
         }
+    }
+    // Legacy files lack positions. After the first few damage-ranked
+    // choices, try different follow-ups before near-identical recordings.
+    if (cpuLevel_ == 4 && routes.context.empty() && pool.size() > 6) {
+        std::vector<int> distinct, repeats;
+        auto prefix = [&](int j) {
+            const auto& entry = routes.pool[j];
+            return routes.actions.begin() + routes.list[entry.route].begin + entry.at + offset;
+        };
+        for (int e : pool) {
+            auto same = [&](int j) {
+                int len = std::min(18, size(e) - offset);
+                return len == std::min(18, size(j) - offset) &&
+                       std::equal(prefix(e), prefix(e) + len, prefix(j));
+            };
+            if (distinct.size() >= 6 && std::any_of(distinct.begin(), distinct.end(), same))
+                repeats.push_back(e);
+            else
+                distinct.push_back(e);
+        }
+        distinct.insert(distinct.end(), repeats.begin(), repeats.end());
+        pool.swap(distinct);
     }
     int longest = 0;
     for (int e : pool)
@@ -251,19 +295,18 @@ bool Planner::Prelude()
     Option self;
     self.entry = kOwnPlay;
     options_.push_back(std::move(self));
-    // Played first: what the agent goes on with if no plan comes (Settle): the rest of
-    // its route, else its own play. Then the others as they stand. (SetOwnLast: the rest
-    // of its route, the routes, its own play.)
+    // Always try the current continuation first. CPUs play the network
+    // last so slow rollouts cannot crowd out the recorded routes.
     const size_t n = options_.size();
     size_t first = extra_.empty() ? n - 1 : n - 2;
-    if (ownLast_ && extra_.empty() && n > 1)
+    if (cpuLevel_ && extra_.empty() && n > 1)
         first = 0;
     work_.assign(1, first);
     for (size_t j = 0; j < n; j++) {
-        if (j != first && !(ownLast_ && j == n - 1))
+        if (j != first && !(cpuLevel_ && j == n - 1))
             work_.push_back(j);
     }
-    if (ownLast_ && first != n - 1)
+    if (cpuLevel_ && first != n - 1)
         work_.push_back(n - 1);
     current_ = 0;
     return true;
@@ -309,7 +352,7 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
                 o.dealt = 0;
                 return true;
             }
-            o.linkActions.push_back(int(it - table.begin()));
+            o.inputs.push_back(int(it - table.begin()));
         } else {
             // As late as the player sees the game: the view `delay` frames old (the first
             // frame's is the hit's, which `delayed` has already).
@@ -336,6 +379,10 @@ bool Planner::Play(Option& o, Clock::time_point deadline)
                     }
                 }
             }
+            // A winning sampled continuation must play the very inputs
+            // scored on the copy. Sampling again can drop the link.
+            if (cpuLevel_ == 4)
+                o.inputs.push_back(action);
             bits = policy_->table[action];
         }
         int facing[2] = {world_->Facing(0), world_->Facing(1)};
@@ -434,7 +481,7 @@ void Planner::Choose(size_t done)
         have[work_[k]] = 1;
     partial = done < n;
     played = (int)std::min(done, n);
-    size_t top = partial ? work_[0] : 0;
+    size_t top = partial || cpuLevel_ == 4 ? work_[0] : 0;
     const float ending = (float)policy_->routes.ending;
     ends.clear();
     std::vector<float> worth(n);
@@ -495,6 +542,10 @@ void Planner::Choose(size_t done)
         }
         top = pick;
         chosen = top + 1 < n ? (int)top : -1;
+    } else if (cpuLevel_ == 4) {
+        // Keep the current continuation on a tie, then a library route,
+        // then the sampled play. Never lock in a zero-damage tail.
+        chosen = options_[top].last >= 0 ? (int)top : -1;
     } else if (partial) {
         chosen = top + 1 < n ? (int)top : -1;
     } else {
@@ -508,14 +559,14 @@ void Planner::Choose(size_t done)
     // tester's sessions of 28 and 29 November: three plans in four chosen so, and the
     // okizeme not planned at a knockdown in four for "the opponent up too soon").
     // (A share of the most, the game's CPU with combos, aims under its own play on purpose.)
-    if (partial && chosen >= 0 &&
+    if (partial && cpuLevel_ != 4 && chosen >= 0 &&
         (have[n - 1] ? share_ >= 1.0f && worth[top] <= worth[n - 1] : worth[top] <= 0))
         chosen = -1;
     route.clear();
     if (chosen >= 0 && options_[top].entry == kExtra) {
         route = extra_;
-    } else if (chosen >= 0 && options_[top].entry == kAirLink) {
-        route = options_[top].linkActions;
+    } else if (chosen >= 0 && (options_[top].entry == kAirLink || options_[top].entry == kOwnPlay)) {
+        route = std::move(options_[top].inputs);
         route.resize(options_[top].last + 1);
     } else if (chosen >= 0) {
         const Routes& routes = policy_->routes;
@@ -539,6 +590,8 @@ bool Planner::Work(Clock::time_point deadline)
     if (!Busy())
         return phase_ == kDone;
     Clock::time_point t0 = Clock::now();
+    if (cpuLevel_ == 4 && t0 >= deadline)
+        return false;
     world_->Enter();
     world_->Save(&real_);
     bool apart = false;

@@ -19,8 +19,7 @@ COLUMNS = [4,14,46,16,48,45,10,11,9,31,18,50,19,23]
 OMITTED = {'ikumi','makoto','mayu','nayukib'}
 
 
-def legacy_context(archive, keys, t):
-    library = archive/'combo-library-victims.npz'
+def legacy_context(library, dataset, keys, t, delay):
     if hashlib.sha256(library.read_bytes()).hexdigest() != keys['source.library'].split('sha256:')[-1]:
         raise ValueError('Source library does not match the agent')
     meta,seen=[],set()
@@ -46,13 +45,15 @@ def legacy_context(archive, keys, t):
         row_by_file[f"{m['id']}-{m['side']}.npz"].append(i)
     out=np.zeros((len(ids),len(COLUMNS)+1),np.float32)
     for file,rows in row_by_file.items():
-        with np.load(archive/'datasets/ayu'/file) as z:
+        with np.load(dataset/file) as z:
             v=z['obs']
         for i in rows:
             m=meta[ids[i]]
             at=int(t['routes.pool.at'][i])
             j=m['start']+at
-            q=min(j+DELAY,m['end']-1)
+            if int(v[j,34]) != int(keys['character']) or int(v[j,18]) != t['routes.pool.starter'][i]:
+                raise ValueError(f'Wrong replay or contact frame in {file} at {j}')
+            q=min(j+delay,m['end']-1)
             out[i,:-1]=v[q,COLUMNS]
             out[i,-1]=max(0,m['damage']-float(v[q,38])*9999)
     return out
@@ -100,12 +101,23 @@ def mine(dataset):
     return buckets, len(records), len({row['id'] for row in records})
 
 
-def build(base,archive,dest,expand):
+def build(base,archive,dest,expand,cpu=False):
     fmt,keys,t=read_agent(base)
-    ctx=legacy_context(archive,keys,t)
+    if cpu:
+        # The CPU waits at least eight frames, capped by the policy delay.
+        if 'routes:1' not in keys['modules'].split(',') or not int(keys['route_pool']):
+            raise ValueError('Expected a routes:1 CPU file with a replan pool')
+        library = archive/'combos'/f'{base.stem}.npz'
+        dataset = archive/'datasets'/base.stem
+        delay = min(int(keys['delay']), max(8, int(keys.get('route_confirm', 0))))
+    else:
+        library = archive/'combo-library-victims.npz'
+        dataset = archive/'datasets/ayu'
+        delay = DELAY
+    ctx=legacy_context(library,dataset,keys,t,delay)
     info = {'original_routes': int(keys['routes']), 'original_rows': len(ctx)}
-    manifest = archive / 'datasets/ayu/matches.csv'
-    keys['source.route_records'] = 'datasets/ayu/matches.csv sha256:' + hashlib.sha256(manifest.read_bytes()).hexdigest()
+    manifest = dataset / 'matches.csv'
+    keys['source.route_records'] = manifest.relative_to(archive).as_posix() + ' sha256:' + hashlib.sha256(manifest.read_bytes()).hexdigest()
     if expand:
         extra, sides, games = mine(archive / 'datasets/ayu')
         n0=int(keys['routes'])
@@ -135,9 +147,10 @@ def build(base,archive,dest,expand):
         keys['route_source'] += ' + mined Ayu replay continuations'
     t['routes.pool.context']=ctx
     keys.update(route_context_keep='6',version=dest.stem,modules=keys['modules'].replace('routes:1','routes:2'))
-    cfg=portable(json.loads(keys['train.config']))
-    cfg['route_context']=info
-    keys['train.config']=json.dumps(cfg,separators=(',',':'))
+    if not cpu:
+        cfg=portable(json.loads(keys['train.config']))
+        cfg['route_context']=info
+        keys['train.config']=json.dumps(cfg,separators=(',',':'))
     header=''.join(f'{k}={v}\n' for k,v in keys.items()).encode()
     with dest.open('xb') as f:
         f.write(MAGIC+struct.pack('<II',fmt,len(header))+header+struct.pack('<I',len(t)))
@@ -151,6 +164,14 @@ if __name__=='__main__':
     p.add_argument('--base',type=Path,required=True)
     p.add_argument('--archive',type=Path,required=True)
     p.add_argument('--out',type=Path,required=True)
-    p.add_argument('--expand',action='store_true')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--expand',action='store_true')
+    mode.add_argument('--cpu',action='store_true',
+                      help='upgrade a CPU combo file or a directory of CHAR.efzagent files')
     args=p.parse_args()
-    build(args.base,args.archive,args.out,args.expand)
+    if args.cpu and args.base.is_dir():
+        args.out.mkdir(parents=True,exist_ok=True)
+        for path in sorted(args.base.glob('*.efzagent')):
+            build(path,args.archive,args.out/path.name,False,cpu=True)
+    else:
+        build(args.base,args.archive,args.out,args.expand,cpu=args.cpu)
