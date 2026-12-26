@@ -55,6 +55,8 @@ struct Exchange {
     int noteGap = 999; // Nagamori's persistent note to the opponent, px
     int noteCooldown = 0, explosionIn = 999, blockLeft = 0; // displayed frames
     bool lowNote = false, shortNote = false, shotOut = false, nagamoriBlocked = false;
+    int leapTicks = 0; // Akane's follow-ups open after tick 52
+    bool crossed = false, akaneBlocked = false, floorJab = false;
 };
 
 // The native CPU and the matrix driver use the same hit-confirm boundary.
@@ -101,6 +103,9 @@ private:
     enum class Mix { None, Low, Moon, Throw };
     Mix maiMix = Mix::None;
     int noteLinks = 0;
+    bool leapThrow = false;
+    enum class JumpMix { None, Dive, Low, Confirm };
+    JumpMix akaneJump = JumpMix::None;
     // EX Nanase's four opportunities to guess. Keep branch counts across
     // combo handoffs, like the other opponent habits.
     int grabA[4] = {}, grabB[4] = {};
@@ -120,6 +125,8 @@ private:
     int RecoilCounter(const Exchange& e);
     int KaoriStep(const Exchange& e);
     int Pressure(const Exchange& e);
+    int AkaneJump(const Exchange& e);
+    int AkanePressure(const Exchange& e);
     int MaiPressure(const Exchange& e);
     void DirectFamiliar(const Exchange& e, int input);
     int NagamoriPressure(const Exchange& e);

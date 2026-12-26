@@ -104,8 +104,11 @@ int NormalContact(CPlayer* p, CPlayer* q, int toward, int move, int speedup = 0)
     bool crouch = q->pattern == kCrouch || q->pattern == kCrouchDown;
     int pose = crouch ? kCrouch : q->pattern;
     const auto& target = q->anims[pose];
+    // The first crouching input after a cross-up drill faces the victim
+    // before StartCommand reads 2A, even on the very first free tick.
     if (!attack.frames || !target.frames || !p->m_patterns[move].frames ||
-        !q->m_patterns[pose].frames || !target.frameCount || p->facing != toward)
+        !q->m_patterns[pose].frames || !target.frameCount ||
+        (p->facing != toward && pose != kKnockdownHittable))
         return 0;
 
     int ticks = 0, frame = q->frame, end = -int(q->timer);
@@ -378,7 +381,11 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
         p->pattern >= CNagamori::k5A && p->pattern <= CNagamori::k6B &&
         (command == kCmd214A || command == kCmd214B || command == kCmd236A ||
          command == CNagamori::kCmd214214A);
-    if (ExCancel(p, command) || roll || mai || noteCancel) {
+    bool leap = p->m_charId == 4 && p->m_attackResult == 2 &&
+        p->pattern >= CAkane::k5A && p->pattern <= CAkane::k2C &&
+        (command == kCmd214A || command == kCmd214C ||
+         (command >= CAkane::kCmd412A && command <= CAkane::kCmd412C));
+    if (ExCancel(p, command) || roll || mai || noteCancel || leap) {
         p->m_command = command;
         return command;
     }
@@ -391,6 +398,9 @@ uint8_t ApplyCpuCommand(CPlayer* p, uint8_t command)
              (p->pattern == CEXNanase::kDash2B && blocked));
         if (p->m_charId == 6 && p->pattern == CNagamori::k6B &&
             (blocked || p->m_attackResult == 3))
+            charge = true;
+        if (p->m_charId == 4 && (p->pattern == CAkane::kAir236A ||
+            p->pattern == CAkane::kAir236B) && (blocked || p->m_attackResult == 3))
             charge = true;
         // Sayuri's 236A sets attackResult before releasing the star.
         // Only the cancel window after its frame-4 spawn is useful here.
@@ -447,6 +457,11 @@ bool CanConfirm(CPlayer* p, bool handed, JamSetup setup)
     // Match the rounded, clamped level in CpuSetUp, including arcade.
     if (p->m_cpuSkill < 3.5f || p->m_comboHits <= 0)
         return false;
+    if (p->m_charId == 4 && !handed) {
+        if (p->pattern == CAkane::kAir236A || p->pattern == CAkane::kAir236B)
+            return p->m_attackResult == 3 && (p->m_rfBlue || p->m_rfGauge >= 500);
+        return p->pattern == kAirInstantCharge || p->pattern == kFall || p->pattern == kLand;
+    }
     // Sleeping Nayuki can take back a grounded decision after a
     // combo ender. EX Nanase's confirms precede the handoff.
     if (p->m_charId == 10 || p->m_charId == 22)
@@ -500,12 +515,27 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
         e.maiBlocked = p->m_attackResult == 2 &&
                        p->pattern >= CMai::k5A && p->pattern <= CMai::k4C;
     }
-    if (p->m_charId == 4)
-        e.shotReady = static_cast<CAkane*>(p)->m_helperState == 0;
+    if (p->m_charId == 4) {
+        auto* akane = static_cast<CAkane*>(p);
+        e.shotReady = akane->m_helperState == 0;
+        e.akaneBlocked = p->m_attackResult == 2 && ((p->pattern >= CAkane::k5A &&
+            p->pattern <= CAkane::k2C) || p->pattern == CAkane::kAir236A ||
+            p->pattern == CAkane::kAir236B);
+        e.crossed = p->facing != toward;
+        if (p->pattern >= CAkane::k214A && p->pattern <= CAkane::k412C)
+            e.leapTicks = akane->m_patternVar1;
+        // The drill leaves the victim in 0x61. Test the actual floor hurtbox
+        // at 2A startup, including whether it expires before contact.
+        if (q->pattern == kKnockdownHittable && !e.height && e.cancellable &&
+            p->pattern <= kCrouchDown && e.distance <= 80)
+            e.floorJab = NormalContact(p, q, toward, CAkane::k2A) > 0;
+    }
     if (p->m_charId == 6) {
         e.shotOut = static_cast<CNagamori*>(p)->m_shotState != 0;
         e.nagamoriBlocked = p->m_attackResult == 2 && p->pattern >= CNagamori::k5A &&
                             p->pattern <= CNagamori::k6B;
+    }
+    if (p->m_charId == 4 || p->m_charId == 6) {
         if (q->pattern >= kGuardStandLight && q->pattern <= kGuardCrouchHeavy) {
             const auto& guard = q->anims[q->pattern];
             int ticks = q->m_hitstop - q->timer;
@@ -521,9 +551,9 @@ Exchange SeeExchange(CPlayer* p, CPlayer* q, bool confirm, JamSetup setup)
     // Nayuki can start 5D during the fall onto the floor, before the
     // prone period used for jump setups. Allow for the shorter lie timers.
     bool nayuki = p->m_charId == 10 || p->m_charId == 22;
-    bool landing = (nayuki || p->m_charId == 6) &&
+    bool landing = (nayuki || p->m_charId == 4 || p->m_charId == 6) &&
                    (q->pattern == kKnockdownHittable || q->pattern == kKnockdown);
-    bool prone = (nayuki || p->m_charId == 2 || p->m_charId == 6 ||
+    bool prone = (nayuki || p->m_charId == 2 || p->m_charId == 4 || p->m_charId == 6 ||
                   p->m_charId == 9 || p->m_charId == 12) &&
                  q->pattern == kLyingDown && !q->frame;
     // During 5C hitstop, project the standard launch only as far as

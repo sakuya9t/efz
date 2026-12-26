@@ -340,6 +340,8 @@ void Neutral::Reset()
     maiPressure = 0;
     maiMix = Mix::None;
     noteLinks = 0;
+    leapThrow = false;
+    akaneJump = JumpMix::None;
     command = buffered = grabFollow = 0;
     lastGuard = Back | Down;
 }
@@ -517,6 +519,134 @@ int Neutral::Pressure(const Exchange& e)
         return e.distance <= styles[id].pokes[0].reach ? A : -1;
     }
     return F;
+}
+
+int Neutral::AkaneJump(const Exchange& e)
+{
+    // A forward jump covers about 88 px in 46 frames. The descent
+    // reaches j.236 height just before the landing low would start.
+    bool grounded = e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown;
+    if (grounded && Knockdown(e.foe) && e.cancellable && !e.otherHeight &&
+        e.seal < 2 && e.shot > 14 && (e.wakeIn == 59 || e.wakeIn == 54 || e.wakeIn == 49) &&
+        ((e.distance >= 23 && e.distance <= 43) || (e.distance >= 73 && e.distance <= 118)) &&
+        Chance(40)) {
+        dash = think = walk = 0;
+        akaneJump = Chance(e.rf ? 60 : 30) ? JumpMix::Dive : JumpMix::Low;
+        return e.distance <= 43 ? Up : Up | F;
+    }
+    bool jump = e.self == kJump || e.self == kJumpForward || e.self == kFall;
+    bool landing = e.self == kLand || e.self == kCrouch || e.self == kCrouchDown;
+    if (e.self == kAirInstantCharge)
+        return -1;
+    if (akaneJump != JumpMix::None && landing) {
+        if (e.distance <= 55 && !e.otherHeight && !RG(e.foe) &&
+            std::min(e.shot, e.strike) > 5) {
+            if (e.wakeIn > 5 || !e.cancellable)
+                return Down;
+            akaneJump = JumpMix::None;
+            return Down | A;
+        }
+        akaneJump = JumpMix::None;
+    }
+    if (jump && !e.otherHeight && e.strike > 12 && e.shot > 14 && !RG(e.foe)) {
+        // Also mix on an ordinary jump-in. Commit once, even if several
+        // successive decisions are at the right height for the dive.
+        if (akaneJump == JumpMix::None && e.fall > 0 && e.height > 0 && e.height <= 66 &&
+            e.distance <= 50 && e.cancellable && (e.wakeIn || !e.invulnerable) &&
+            (e.wakeIn || e.foe <= kCrouch || Guarding(e.foe)))
+            akaneJump = Chance(e.rf ? 60 : 30) ? JumpMix::Dive : JumpMix::Low;
+        if (akaneJump != JumpMix::None) {
+            if (akaneJump == JumpMix::Dive && e.height > 0 && e.height <= 48 &&
+                e.fall > 0 && e.distance <= 40 && e.cancellable && e.seal < 2 &&
+                e.wakeIn <= 17 && (e.wakeIn || !e.invulnerable) &&
+                (!e.crossed || e.distance <= 22)) {
+                // A stops in place. B pulls back before diving, useful
+                // when the jump carried us just past the defender.
+                command = e.crossed || e.distance < 16 ? kCmd236B : kCmd236A;
+                akaneJump = JumpMix::None;
+            }
+            return 0;
+        }
+    }
+    akaneJump = JumpMix::None;
+    return -1;
+}
+
+// 214 turns toward the opponent on a neutral C. 412 keeps its takeoff
+// facing, but its 2C drops straight down and hits on either side.
+int Neutral::AkanePressure(const Exchange& e)
+{
+    using K = CAkane;
+    if (e.foe == kKnockdownHittable && e.floorJab && !e.invulnerable) {
+        dash = think = walk = 0;
+        return Down | A;
+    }
+    int input = AkaneJump(e);
+    if (input >= 0)
+        return input;
+    if (e.self >= K::k214A && e.self <= K::k412C) {
+        if (e.leapTicks < 52)
+            return 0;
+        if (e.self >= K::k412A) {
+            // The drill needs ten frames to start falling. On wake-up
+            // let the first part pass through invulnerability so the last
+            // hit is low enough to pick up with 2A.
+            if (e.distance <= 36 && e.wakeIn <= 18)
+                return Down | C;
+            return !e.crossed && e.distance > 36 && e.distance <= 86 ? C : 0;
+        }
+        if (leapThrow && !e.crossed && !e.otherHeight && e.height >= 43 &&
+            e.strike > 5 && (e.self == K::k214C || e.distance <= 53)) {
+            // 4C keeps moving for four frames before the grab. Once
+            // across, relative back would give the old-facing dive.
+            if (e.fall > 0 && e.height <= 80 && e.distance <= 49 &&
+                !e.protectedThrow && !e.invulnerable && !Guarding(e.foe))
+                return Back | C;
+            return 0;
+        }
+        // Cross the target by a body width before turning. A point-blank
+        // C would travel past the opponent's hurtbox on the way down.
+        bool corner = 599 - e.room - e.distance < 30;
+        if (e.wakeIn > 10 || (!corner && e.distance < 24 && e.height > 62) ||
+            (!corner && !e.crossed && e.self == K::k214C && e.distance < 56 &&
+             e.fall < 4 && e.strike > 6 && !e.otherHeight))
+            return 0;
+        return e.distance <= 88 ? C : 0;
+    }
+
+    if (e.height || e.otherHeight || !e.cancellable || e.seal >= 2 || e.shot <= 14)
+        return -1;
+    bool blocked = e.akaneBlocked && e.self <= K::k2C && e.blockLeft >= 12 && !RG(e.foe);
+    bool free = e.self <= kCrouch || e.self == kStandUp || e.self == kCrouchDown ||
+                e.self == kDashForward;
+    bool wake = free && Knockdown(e.foe) && e.wakeIn >= 27 && e.wakeIn <= 44;
+    if (!blocked && !wake)
+        return -1;
+    // Pushback continues through takeoff. 412A/B/C cover 53/112/160 px.
+    int gap = e.distance + (blocked ? std::clamp(-e.closing * 6, 0, 32) : 0);
+    if (gap > 215)
+        return -1;
+    dash = think = walk = 0;
+    // Time the grab after wake-up protection. Start at the same
+    // spacing for either choice so backing away does not signal 4C.
+    if (wake && e.wakeIn > 30 && gap <= 100)
+        return gap < 65 && e.room > 8 ? Back : 0;
+    if (wake && e.wakeIn > 34 && gap > 145)
+        return 0;
+    bool close = gap >= 52 && gap <= 98;
+    bool chase = blocked && gap >= 126 && 599 - e.room >= 180;
+    leapThrow = (close || chase || gap >= 175) && Chance(36 + guardHabit * 4);
+    if (leapThrow || (close && Chance(45)))
+        command = close ? kCmd214A : kCmd214C;
+    else if (gap <= 78)
+        command = K::kCmd412A;
+    else if (gap <= 135 && Chance(55))
+        command = K::kCmd412B;
+    else if (gap >= 136 && gap <= 182 && Chance(60))
+        command = K::kCmd412C;
+    else
+        command = kCmd214C;
+    return 0;
 }
 
 // The familiar reads its own command while Mai moves, attacks or RCs.
@@ -1370,6 +1500,11 @@ int Neutral::Decide(const Exchange& e)
     }
     if (e.frozen)
         return 0;
+    if (skill == 3 && id == 4) {
+        int input = AkanePressure(e);
+        if (input >= 0)
+            return input;
+    }
     if (skill == 3 && id == 2) {
         int input = MaiPressure(e);
         if (input >= 0)
@@ -1613,7 +1748,23 @@ uint8_t Neutral::Step(const Exchange& e)
         dash = think = walk = 0;
         return 0;
     }
+    if (akaneJump == JumpMix::Confirm && !e.comboHits)
+        akaneJump = JumpMix::None;
+    if (skill == 3 && id == 4 && (e.self == CAkane::kAir236A || e.self == CAkane::kAir236B) &&
+        e.rf && e.cancellable && (e.connected || e.akaneBlocked)) {
+        akaneJump = e.connected ? JumpMix::Confirm : JumpMix::Low;
+        command = kCmd22C;
+        return 0;
+    }
     if (e.comboHits) {
+        // Start 5C on landing after air IC. The combo player's input
+        // delay can lose this link, but it can take over during 5C.
+        if (id == 4 && akaneJump == JumpMix::Confirm && e.foe == kHitAirLaunch) {
+            if (e.self == kAirInstantCharge || e.self == kFall)
+                return 0;
+            if (e.self == kLand && e.cancellable && e.distance < 69)
+                return C;
+        }
         if (skill == 3 && id == 6) {
             if (e.self == CNagamori::k6B && e.connected && e.rf && e.cancellable) {
                 command = kCmd22C;

@@ -1339,6 +1339,195 @@ void NagamoriPressure()
     }
 }
 
+void AkaneJumpMix()
+{
+    using K = CAkane;
+    int dives = 0, lows = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        Neutral cpu(4, 12, 4, seed);
+        auto e = Ground(104);
+        e.foe = kKnockdown;
+        e.wakeIn = 54;
+        e.rf = true;
+        if (cpu.Step(e) != (Up | F))
+            continue;
+        e.self = kJumpForward;
+        e.height = 41;
+        e.fall = -6;
+        e.wakeIn = 44;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+        e.self = kFall;
+        e.foe = kWakeUp;
+        e.invulnerable = true;
+        e.wakeIn = 13;
+        e.distance = 24;
+        e.fall = 8;
+        Neutral close = cpu, crossed = cpu, far = cpu;
+        CHECK(cpu.Step(e) == 0);
+        if (cpu.Command() == kCmd236A) {
+            ++dives;
+            e.distance = 8;
+            CHECK(close.Step(e) == 0 && close.Command() == kCmd236B);
+            e.distance = 20;
+            e.crossed = true;
+            CHECK(crossed.Step(e) == 0 && crossed.Command() == kCmd236B);
+            e.crossed = false;
+            e.distance = 50;
+            CHECK(far.Step(e) == 0 && far.Command() == kCmdNone);
+        } else {
+            ++lows;
+            CHECK(cpu.Command() == kCmdNone);
+            e.height = 24;
+            CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+            e.self = kLand;
+            e.height = 0;
+            e.wakeIn = 8;
+            CHECK(cpu.Step(e) == Down);
+            e.self = kCrouch;
+            e.wakeIn = 5;
+            CHECK(cpu.Step(e) == (Down | A));
+        }
+    }
+    CHECK(dives && lows);
+
+    for (int dive : {K::kAir236A, K::kAir236B}) {
+        auto e = Ground(28);
+        e.self = dive;
+        e.height = 30;
+        e.rf = e.frozen = true;
+        Neutral whiff(4, 12, 4, 1);
+        CHECK(whiff.Step(e) == 0 && whiff.Command() == kCmdNone);
+        e.foe = kGuardStandHeavy;
+        e.akaneBlocked = true;
+        Neutral block(4, 12, 4, 1);
+        CHECK(block.Step(e) == 0 && block.Command() == kCmd22C);
+        auto land = Ground(28);
+        land.self = kLand;
+        CHECK(block.Step(land) == (Down | A));
+
+        Neutral hit(4, 12, 4, 1);
+        e.akaneBlocked = false;
+        e.connected = true;
+        e.comboHits = 1;
+        e.foe = kHitAirLaunch;
+        e.rf = false;
+        CHECK(hit.Step(e) == 0 && hit.Command() == 0);
+        e.rf = true;
+        CHECK(hit.Step(e) == 0 && hit.Command() == kCmd22C);
+        e.connected = e.frozen = e.rf = false;
+        for (int action : {kAirInstantCharge, kFall}) {
+            e.self = action;
+            CHECK(hit.Step(e) == 0 && hit.Command() == kCmdNone);
+        }
+        e.self = kLand;
+        e.height = 0;
+        CHECK(hit.Step(e) == C && hit.Command() == kCmdNone);
+        CHECK(whiff.Step(e) == 0 && whiff.Command() == 0);
+        e.self = K::k5C;
+        CHECK(hit.Step(e) == 0 && hit.Command() == 0);
+    }
+}
+
+void AkanePressure()
+{
+    using K = CAkane;
+    auto block = Ground(66);
+    block.self = K::k5BClose;
+    block.foe = kGuardCrouchMedium;
+    block.akaneBlocked = true;
+    block.blockLeft = 15;
+    int strikes = 0, throws = 0, drills = 0;
+    for (int seed = 1; seed <= 100; ++seed) {
+        Neutral cpu(4, 12, 4, seed);
+        CHECK(cpu.Step(block) == 0);
+        int cmd = cpu.Command();
+        CHECK(cmd == kCmd214A || cmd == K::kCmd412A);
+        auto e = Ground(40);
+        e.self = cmd == kCmd214A ? int(K::k214A) : int(K::k412A);
+        e.cancellable = false;
+        e.height = 98;
+        e.fall = -4;
+        e.leapTicks = 51;
+        CHECK(cpu.Step(e) == 0);
+        e.leapTicks = 54;
+        if (cmd == K::kCmd412A) {
+            e.crossed = true;
+            e.distance = 17;
+            e.wakeIn = 22;
+            CHECK(cpu.Step(e) == 0);
+            e.wakeIn = 18;
+            CHECK(cpu.Step(e) == (Down | C));
+            ++drills;
+        } else if (int input = cpu.Step(e)) {
+            CHECK(input == C);
+            ++strikes;
+        } else {
+            e.height = 76;
+            e.fall = 6;
+            e.distance = 21;
+            e.leapTicks = 111;
+            e.protectedThrow = true;
+            CHECK(cpu.Step(e) == 0);
+            e.protectedThrow = false;
+            e.height = 69;
+            e.leapTicks += 3;
+            auto crossed = e;
+            crossed.crossed = true;
+            crossed.distance = 30;
+            Neutral switched = cpu;
+            CHECK(switched.Step(crossed) == C);
+            CHECK(cpu.Step(e) == (Back | C));
+            ++throws;
+        }
+    }
+    CHECK(strikes && throws && drills);
+
+    for (int state = 0; state < 4; ++state) {
+        Neutral cpu(4, 12, state == 0 ? 3 : 4, 19);
+        auto e = block;
+        if (state == 1)
+            e.akaneBlocked = false;
+        if (state == 2)
+            e.seal = 2;
+        if (state == 3)
+            e.frozen = true;
+        CHECK(cpu.Step(e) == 0 && cpu.Command() == kCmdNone);
+    }
+    Neutral cpu(4, 12, 4, 17);
+    auto e = Ground(33);
+    e.foe = kLyingDown;
+    e.wakeIn = 43;
+    CHECK(cpu.Step(e) == Back);
+    e = Ground(42);
+    e.self = K::k214C;
+    e.height = 97;
+    e.leapTicks = 60;
+    CHECK(cpu.Step(e) == 0);
+    e.crossed = true;
+    e.distance = 25;
+    e.leapTicks = 105;
+    CHECK(cpu.Step(e) == C);
+
+    // Rep 437. The first free frame can be stand-up after the drill.
+    // Only pick up a vulnerable floor pose that 2A can still reach.
+    e = Ground(25);
+    e.self = kStandUp;
+    e.foe = kKnockdownHittable;
+    CHECK(cpu.Step(e) != (Down | A));
+    e.floorJab = true;
+    e.protectedThrow = true;
+    CHECK(cpu.Step(e) == (Down | A));
+    e.self = K::k2A;
+    e.foe = kHitAir;
+    e.comboHits = 15;
+    e.connected = true;
+    CHECK(cpu.Step(e) == 0 && cpu.Command() == 0);
+    cpu.Reset();
+    e = Ground(25);
+    e.foe = kKnockdown;
+    CHECK(cpu.Step(e) != (Down | A));
+}
+
 void MaiPressure()
 {
     Neutral mai(2, 12, 4, 1);
@@ -2474,6 +2663,8 @@ int main()
     AgainstSayuri();
     ExNanaseJumpIn();
     ExNanaseWakeBait();
+    AkanePressure();
+    AkaneJumpMix();
     MaiPressure();
     NagamoriPressure();
     SayuriPressure();

@@ -744,6 +744,19 @@ combo planner has its own randomness and time budget.
   the follow-up window she can stay low through an incoming hit, then
   use 66A up close, 66B for extra reach or 66C at level 4 against a
   grounded opponent farther out.
+- Level 4 Akane cancels blocked ground normals into 214 or 412 and
+  uses both leaps on wake-up. She can dive with C or delay 4C until
+  the defender loses throw protection. After crossing over with 214
+  she lets C turn her around. The three 412 hops travel about 53,
+  112 and 160 pixels. Their 2C drill hits on either side. After a
+  drill, the rules check whether the grounded hurtbox will still be
+  in reach when 2A becomes active five frames later. If so, Akane
+  picks the opponent up with 2A and hands the hit to the combo player.
+  On a jump-in she mixes a descending j.236A/B overhead with an
+  empty jump into 2A. B pulls back when she is close or just crossed
+  over. With RF available she uses air IC on contact. On hit she
+  links 5C on landing before handing off the launch. On block she
+  goes low if the opponent is still close and it is safe to attack.
 - Level 4 Mai uses both fighters to keep pressure after a block.
   A plain D or 6D can cancel a grounded normal into a recall or summon.
   With the familiar already out, Mai checks its distance to the opponent
